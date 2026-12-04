@@ -37,7 +37,7 @@ High completion rates can coexist with frequent safety events. These are results
 
 ## Start here
 
-**Validated fixes branch:** `fix/validated-benchmark-20261021` uses the
+**Validated fixes branch:** `fix/rt-safe-v4` uses the
 `execution_alignment_v4` protocol. See [the fixes and validation evidence](docs/CONSOLIDATED_FIXES.md)
 for contact-stop behavior, native game-clock accounting, traffic-control performance,
 and the remaining limitations of the packaged engine. Historical tables below

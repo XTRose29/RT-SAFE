@@ -116,8 +116,7 @@ def source_digest(repo):
     for folder in ("base", "manager", "llm", "utils", "sample", "evaluation", "data", "SimWorld/simworld"):
         for ext in ("*.py", "*.json", "*.yaml"):
             paths.update((repo / folder).rglob(ext))
-    paths.update([repo / "tools/model_watch.py", repo / "benchmark/release_sources.json",
-                  repo / "website/scripts/build-subset-results.py"])
+    paths.update([repo / "tools/model_watch.py", repo / "benchmark/release_sources.json"])
     for path in sorted(paths):
         if "__pycache__" not in path.parts:
             hasher.update(str(path.relative_to(repo)).encode())
@@ -323,7 +322,7 @@ def file_results(config, path):
     expected = len(job["selection"]["tasks"]) * len(job["efforts"])
     if summary["completed"] != expected or summary["fresh_validation_failures"]:
         raise ValueError(f"Campaign incomplete: {summary['completed']}/{expected}")
-    spec = importlib.util.spec_from_file_location("subset_metrics", Path(job["repo"]) / "website/scripts/build-subset-results.py")
+    spec = importlib.util.spec_from_file_location("subset_metrics", Path(job["repo"]) / "evaluation/episode_metrics.py")
     metrics = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(metrics)
     rows, audit = [], []
