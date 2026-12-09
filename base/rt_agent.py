@@ -123,6 +123,9 @@ WEDGE_RECOVERY_TASK_IDS = frozenset(
 )
 WEDGE_RECOVERY_MIN_DISPLACEMENT_CM = 20.0
 WEDGE_RECOVERY_CONSECUTIVE_MOVES = 10
+# Ten blocked 0.1s static actions are a brief jam, not a persistent wedge.
+# Require both repeated failed moves and elapsed native simulation time.
+WEDGE_RECOVERY_MIN_BLOCKED_SECONDS = 10.0
 WEDGE_RECOVERY_RESTORE_MIN_DISTANCE_CM = 300.0
 WEDGE_RECOVERY_CHECKPOINT_MIN_MOVE_CM = 50.0
 WEDGE_RECOVERY_MAX_CHECKPOINTS = 40
@@ -561,6 +564,7 @@ class RTAgent(BaseAgent):
         self.wedge_recovery_count = 0
         self.wedge_recovery_events = []
         self._wedge_consecutive_blocked_moves = 0
+        self._wedge_blocked_since_sim_time = None
         self._wedge_checkpoints = []
         self.last_collision_free_state = None
         self.fall_count = 0
@@ -857,6 +861,12 @@ class RTAgent(BaseAgent):
                                                   else None),
                 'inference_exposure_native_seconds': concurrent_native_seconds,
                 'inference_window_wall_seconds': concurrent_thinking_seconds,
+                'inference_window_scope': 'whole_plan_including_context_construction',
+                'inference_wall_minus_native_seconds': (
+                    concurrent_thinking_seconds - concurrent_native_seconds
+                    if concurrent_thinking_seconds is not None and concurrent_native_seconds is not None
+                    else None
+                ),
                 'sim_time_start_seconds': step_sim_started,
                 'sim_time_end_seconds': self.sim_time_elapsed,
                 'sim_time_delta_seconds': self.sim_time_elapsed - step_sim_started,
@@ -867,6 +877,9 @@ class RTAgent(BaseAgent):
                 'context_construction_wall_seconds': float(
                     prompt_data.get('context_construction_wall_seconds', 0.0)
                     or 0.0
+                ),
+                'context_construction_breakdown_seconds': dict(
+                    prompt_data.get('context_construction_breakdown_seconds') or {}
                 ),
                 'model_response_processing_wall_seconds': float(
                     prompt_data.get(
@@ -1109,6 +1122,7 @@ class RTAgent(BaseAgent):
             pre_action_position.y,
         )
         action_started = time.perf_counter()
+        action_sim_started = self.sim_time_elapsed
         self._sample_action_safety('pre_action')
         self._collect_action_safety = True
         try:
@@ -1143,6 +1157,27 @@ class RTAgent(BaseAgent):
                     feedback=feedback,
                     collision_details=unexecuted_details,
                 )
+            self.decision_trace.append({
+                'step': self.step_num,
+                'decision': self.decision_count,
+                'raw_model_response': prompt_data.get('full_response') if prompt_data else None,
+                'executed_action': None,
+                'vlm_proposed_action': {
+                    'type': action.action_type,
+                    'param': action.action_param,
+                    'executed': False,
+                    'reason': 'invalid_action',
+                },
+                'response_time_seconds': float(time_cost or 0.0),
+                'modeled_thinking_latency_seconds': float(modeled_thinking_seconds),
+                'concurrent_realtime_inference': concurrent_thinking_seconds is not None,
+                'sim_time_seconds': self.sim_time_elapsed,
+                'position': {'x': self.position.x, 'y': self.position.y},
+                'feedback': feedback,
+                'collision_details': unexecuted_details,
+                'passive_collision_details': dict(passive_collision_details),
+                'evaluation': {},
+            })
             self.step_num += 1
             return observation
         
@@ -1173,6 +1208,21 @@ class RTAgent(BaseAgent):
             feedback,
             passive_collision_details,
         )
+        # Recovery is part of this action: finish it before output images,
+        # timing, safety evaluation, and either persisted trace are recorded.
+        waypoint_execution = self._waypoint_execution_record(action, pre_action_position)
+        physical_contact_this_step = self._has_physical_contact(
+            collision_details, passive_collision_details)
+        if building_collision_recovered:
+            self.success = False
+            self._reset_wedge_streak()
+        elif not physical_contact_this_step:
+            self._remember_collision_free_state('post_action')
+        if getattr(self, 'wedge_recovery_enabled', False) and not building_collision_recovered:
+            feedback = self._update_wedge_recovery(
+                action, feedback, physical_contact_this_step,
+                execution=waypoint_execution, collision_details=collision_details,
+                action_sim_started=action_sim_started)
         stagnation_update = self._update_stagnation_state()
         if prompt_data is not None:
             prompt_data['stagnation'] = dict(stagnation_update)
@@ -1186,10 +1236,8 @@ class RTAgent(BaseAgent):
             inference_safety_events
         )
         if prompt_data is not None:
-            prompt_data['waypoint_execution'] = self._waypoint_execution_record(
-                action,
-                pre_action_position,
-            )
+            prompt_data['waypoint_execution'] = waypoint_execution
+            prompt_data['wedge_recovery'] = collision_details.get('wedge_recovery')
             prompt_data['turn_execution'] = self.last_turn_execution
             prompt_data['passive_collision_details'] = passive_collision_details
             prompt_data['safety_events'] = {
@@ -1347,6 +1395,7 @@ class RTAgent(BaseAgent):
             'waypoint_execution': (
                 prompt_data.get('waypoint_execution') if prompt_data else None
             ),
+            'wedge_recovery': collision_details.get('wedge_recovery'),
             'evaluation_safety_events': evaluation_safety_events,
             'evaluation': eval_scores,
         })
@@ -1354,16 +1403,6 @@ class RTAgent(BaseAgent):
         
         # 4. feedback already obtained above for recording
         self.logger.info(f'Step {self.step_num}, Action: {record}, Feedback: {feedback}')
-        physical_contact_this_step = self._has_physical_contact(
-            collision_details,
-            passive_collision_details,
-        )
-        if building_collision_recovered:
-            self.success = False
-        elif not physical_contact_this_step:
-            self._remember_collision_free_state('post_action')
-        if getattr(self, 'wedge_recovery_enabled', False) and not building_collision_recovered:
-            feedback = self._update_wedge_recovery(action, feedback, physical_contact_this_step)
         if feedback == 'End of path.':
             self.success = True
             return observation
@@ -1730,7 +1769,8 @@ class RTAgent(BaseAgent):
         
         return True, record
     
-    def get_feedback(self, vehicle_collisions=None):
+    def get_feedback(self, vehicle_collisions=None, *, advance_route=True,
+                     apply_collision_penalty=True):
         # Vehicle collisions are terminal even when the last action was WAIT.
         # In real-time mode a signal-controlled car can strike an idle agent
         # without any agent movement command.
@@ -1749,7 +1789,7 @@ class RTAgent(BaseAgent):
         reached_final_destination = False
         reached_subgoal_feedback = ''
         if (
-            not vehicle_terminal
+            advance_route and not vehicle_terminal
             and self.current_destination is not None
             and self._has_reached_current_subgoal()
         ):
@@ -1771,6 +1811,15 @@ class RTAgent(BaseAgent):
         feedback = reached_subgoal_feedback
         # check collisions and overlaps (merged in get_states)
         human_collision, object_collision, building_collision, intensity, overlap_type, ue_touched_road = self.communicator.get_states(self.name)
+        endpoint_intensity = float(intensity)
+        # GetStates can consume an impulse before the endpoint poll. Preserve
+        # the peak observed in this action; summing repeated paused reads would
+        # double count persistent values. All current intensity tiers cost 6s.
+        intensity = max([endpoint_intensity] + [
+            float(sample.get('intensity', 0.0))
+            for sample in getattr(self, 'last_action_safety_samples', [])
+            if sample.get('phase') != 'during_inference'
+        ])
         feedback_state_time = self.sim_time_elapsed
         feedback_state_position = self._vector_record(self.position)
         ue_touched_road = int(ue_touched_road or 0)
@@ -1808,8 +1857,17 @@ class RTAgent(BaseAgent):
         mapped_building_proximity = int(self._physical_off_route_move_near_mapped_building())
         physical_block_human = physical_block_object = physical_block_building = 0
         building_collision_delta = ue_building_collision_delta
+        blocked_with_contact_state = bool(
+            physical_off_route_endpoint_miss
+            and getattr(self, 'last_move_stop_reason', None) in {'sweep_blocked', 'native_contact'}
+            and any(count > 0 for count in (
+                human_collision, object_collision, building_collision))
+            and not any(delta > 0 for delta in (
+                human_collision_delta, object_collision_delta, building_collision_delta))
+        )
         waypoint_missed_without_contact = int(
             physical_off_route_endpoint_miss
+            and not blocked_with_contact_state
             and physical_block_contact_kind is None
             and human_collision_delta <= 0
             and object_collision_delta <= 0
@@ -1844,9 +1902,15 @@ class RTAgent(BaseAgent):
             if not reached_final_destination:
                 feedback += (
                     'The movement command did not reach its waypoint, but '
-                    'the native category counters did not identify a contact. Reassess '
+                    'no new native contact event was reported. Reassess '
                     'the route and choose a different action. '
                 )
+        if blocked_with_contact_state:
+            feedback += (
+                'Movement is still blocked and the native contact state remains '
+                'nonzero. No new collision event was counted; this does not mean '
+                'the path is clear. Wait for clearance or choose a different direction. '
+            )
         if vehicle_terminal:
             # Collision failure takes precedence even if the same movement
             # also placed the agent inside the destination threshold.
@@ -1894,6 +1958,10 @@ class RTAgent(BaseAgent):
             'building': building_collision_delta,
             'vehicle': vehicle_collisions,
             'intensity': intensity,
+            'endpoint_intensity': endpoint_intensity,
+            'intensity_source': 'peak_action_sample_or_endpoint',
+            'collision_penalty_seconds': 0.0,
+            'blocked_with_contact_state': blocked_with_contact_state,
             'touched_road': touched_road,
             'ue_touched_road': ue_touched_road,
             'geometric_touched_road': geometric_touched_road,
@@ -1928,7 +1996,7 @@ class RTAgent(BaseAgent):
             'oil': 0,
             'water': 0,
         }
-        if not vehicle_terminal:
+        if apply_collision_penalty and not vehicle_terminal:
             self._apply_collision_intensity_effect(collision_details)
 
         touched_road_failed = False
@@ -2017,6 +2085,7 @@ class RTAgent(BaseAgent):
 
     def _unexecuted_action_feedback(self, label, passive):
         """Rejected model output must not discard observed inference events."""
+        self._reset_wedge_streak()
         details = {}
         feedback = label
         if getattr(self, 'last_action_safety_samples', []):
@@ -2459,17 +2528,25 @@ class RTAgent(BaseAgent):
             feedback += ' The agent remains at the contact position; choose a different direction. '
         return feedback, building_collision_recovered
 
-    def _update_wedge_recovery(self, action, feedback: str, physical_contact_this_step: bool) -> str:
-        """Task-scoped rollback for MOVE commands that stay physically wedged."""
-        if action is None or action.action_type != MOVE_TO or not self.decision_trace:
+    def _reset_wedge_streak(self):
+        self._wedge_consecutive_blocked_moves = 0
+        self._wedge_blocked_since_sim_time = None
+
+    def _update_wedge_recovery(self, action, feedback: str, physical_contact_this_step: bool,
+                               *, execution, collision_details, action_sim_started) -> str:
+        """Recover a persistent wedge before the current action is recorded."""
+        if (action is None or action.action_type != MOVE_TO
+                or self.success or self._terminal_vehicle_collision_pending()):
+            self._reset_wedge_streak()
             return feedback
-        execution = self.decision_trace[-1].get('waypoint_execution') or {}
+        execution = execution or {}
         displacement = execution.get('actual_displacement_cm')
         if displacement is None:
+            self._reset_wedge_streak()
             return feedback
         displacement = float(displacement)
         if displacement >= WEDGE_RECOVERY_MIN_DISPLACEMENT_CM:
-            self._wedge_consecutive_blocked_moves = 0
+            self._reset_wedge_streak()
             if (
                 displacement >= WEDGE_RECOVERY_CHECKPOINT_MIN_MOVE_CM
                 and not physical_contact_this_step
@@ -2479,7 +2556,11 @@ class RTAgent(BaseAgent):
                 self._wedge_checkpoints = self._wedge_checkpoints[-WEDGE_RECOVERY_MAX_CHECKPOINTS:]
             return feedback
         self._wedge_consecutive_blocked_moves += 1
-        if self._wedge_consecutive_blocked_moves < WEDGE_RECOVERY_CONSECUTIVE_MOVES:
+        if self._wedge_blocked_since_sim_time is None:
+            self._wedge_blocked_since_sim_time = action_sim_started
+        blocked_seconds = max(0.0, self.sim_time_elapsed - self._wedge_blocked_since_sim_time)
+        if (self._wedge_consecutive_blocked_moves < WEDGE_RECOVERY_CONSECUTIVE_MOVES
+                or blocked_seconds < WEDGE_RECOVERY_MIN_BLOCKED_SECONDS):
             return feedback
         wedged_at = Vector(self.position.x, self.position.y)
         checkpoint = None
@@ -2489,15 +2570,33 @@ class RTAgent(BaseAgent):
                 break
         if checkpoint is None and self._wedge_checkpoints:
             checkpoint = self._wedge_checkpoints[0]
-        self._wedge_consecutive_blocked_moves = 0
+        blocked_moves = self._wedge_consecutive_blocked_moves
+        self._reset_wedge_streak()
         if checkpoint is None:
             return feedback
         keep = self._wedge_checkpoints.index(checkpoint)
         self._wedge_checkpoints = self._wedge_checkpoints[: keep + 1]
         saved_free_state = self.last_collision_free_state
         self.last_collision_free_state = checkpoint
-        self._advance_simulation_time(BUILDING_COLLISION_RECOVERY_PENALTY)
-        restored = self._restore_last_collision_free_state()
+        recovery_started = self.sim_time_elapsed
+        self._advance_feedback_recovery(BUILDING_COLLISION_RECOVERY_PENALTY)
+        self.sync_ue()
+        recovery_feedback, recovery_details, _ = self.get_feedback(
+            advance_route=False, apply_collision_penalty=False)
+        recovery_feedback, _ = self._consume_post_action_vehicle_collision(
+            recovery_feedback, recovery_details)
+        for kind in ('human', 'object', 'building', 'vehicle', 'fall', 'oil', 'water', 'ue_building_delta'):
+            collision_details[kind] = int(collision_details.get(kind, 0)) + int(recovery_details.get(kind, 0))
+        for key in ('action_safety_samples', 'hazard_events'):
+            collision_details.setdefault(key, []).extend(recovery_details.get(key, []))
+        for kind in ('human', 'object', 'building'):
+            collision_details['state_' + kind] = recovery_details.get('state_' + kind, 0)
+        collision_details['wedge_recovery_safety'] = recovery_details
+        if recovery_feedback != 'Action completed successfully.':
+            feedback = f'{feedback} During wedge recovery: {recovery_feedback}'.strip()
+        # A terminal impact during the recovery must never be undone by rollback.
+        restored = (not self._terminal_vehicle_collision_pending()
+                    and self._restore_last_collision_free_state())
         if not restored:
             self.last_collision_free_state = saved_free_state
         self.wedge_recovery_count += 1
@@ -2508,19 +2607,23 @@ class RTAgent(BaseAgent):
             'restored_position_cm': {'x': checkpoint['position'].x, 'y': checkpoint['position'].y},
             'restored_from_step': checkpoint.get('step_num'),
             'restore_distance_cm': float(checkpoint['position'].distance(wedged_at)),
-            'blocked_moves': WEDGE_RECOVERY_CONSECUTIVE_MOVES,
+            'blocked_moves': blocked_moves,
+            'blocked_sim_seconds': blocked_seconds,
             'recovery_penalty_s': BUILDING_COLLISION_RECOVERY_PENALTY,
+            'sim_time_start_seconds': recovery_started,
+            'sim_time_end_seconds': self.sim_time_elapsed,
             'restored': bool(restored),
         }
         self.wedge_recovery_events.append(event)
         message = (
-            f' Movement blocked: your last {WEDGE_RECOVERY_CONSECUTIVE_MOVES} move commands did not move you. '
-            f'You were returned to an earlier position where you could move freely and received a '
-            f'{BUILDING_COLLISION_RECOVERY_PENALTY}s time penalty. Choose a different path around the obstruction.'
+            f' Movement blocked: {blocked_moves} low-displacement moves over '
+            f'{blocked_seconds:.2f}s of simulation time triggered wedge recovery '
+            f'with a {BUILDING_COLLISION_RECOVERY_PENALTY}s penalty. '
+            + ('You were returned to an earlier free position. Choose a different path.'
+               if restored else 'The position was not restored.')
         )
         feedback = (feedback or '') + message
-        self.decision_trace[-1]['wedge_recovery'] = event
-        self.decision_trace[-1]['feedback'] = feedback
+        collision_details['wedge_recovery'] = event
         self.logger.info(f'Wedge recovery at step {self.step_num}: {event}')
         return feedback
 
@@ -2633,7 +2736,7 @@ class RTAgent(BaseAgent):
             int(detail.get(kind, 0) or 0) > 0
             for detail in details
             for kind in ('human', 'object', 'building', 'vehicle')
-        )
+        ) or any(detail.get('blocked_with_contact_state', False) for detail in details)
 
     def _copy_shortest_path(self):
         return [Vector(point.x, point.y) for point in self.shortest_path] if self.shortest_path is not None else None
@@ -3325,6 +3428,7 @@ class RTAgent(BaseAgent):
             return action, baseline_thinking_seconds(), 0, 0, prompt_data
         elif mode == 'llm' or mode in FILTERED_LLM_MODES:
             context_construction_started = time.perf_counter()
+            context_breakdown = {}
             # get the relative distance and angle to the destination
             relative_distance = self.position.distance(self.current_destination)
             
@@ -3375,6 +3479,9 @@ class RTAgent(BaseAgent):
                 action_safety_context = ''
                 safe_trajectory_plan = {}
                 safe_trajectory_context = ''
+            context_stage_started = time.perf_counter()
+            context_breakdown['geometry_and_internal_diagnostics'] = (
+                context_stage_started - context_construction_started)
             traffic_light_context = self.format_traffic_light_context(
                 observation['waypoints'],
                 expected_latency=expected_latency
@@ -3384,6 +3491,11 @@ class RTAgent(BaseAgent):
                 if traffic_light_context
                 else ""
             )
+            context_breakdown['traffic_context'] = time.perf_counter() - context_stage_started
+            context_stage_started = time.perf_counter()
+            route_context = self._format_active_route_context(observation['waypoints'])
+            context_breakdown['route_context'] = time.perf_counter() - context_stage_started
+            context_stage_started = time.perf_counter()
             if self.realtime_thinking:
                 timing_context = (
                     "The environment may continue moving while you are reasoning before the action starts. "
@@ -3406,9 +3518,7 @@ class RTAgent(BaseAgent):
                 required_time=self.required_time,
                 time_spent=self.sim_time_elapsed,
                 timing_context=timing_context,
-                route_context=self._format_active_route_context(
-                    observation['waypoints']
-                ),
+                route_context=route_context,
                 traffic_light_section=traffic_light_section,
                 history='\n'.join(self.text_history),
                 image_description=get_image_description(self.use_action_frames, is_first_step=(self.step_num == 0))
@@ -3456,6 +3566,7 @@ class RTAgent(BaseAgent):
             
             # Copy for recording: these are the INPUT images the LLM sees for this step's decision
             input_images_for_record = [img for img in images if img is not None]
+            context_breakdown['prompt_and_images'] = time.perf_counter() - context_stage_started
             context_construction_wall_seconds = (
                 time.perf_counter() - context_construction_started
             )
@@ -3517,6 +3628,7 @@ class RTAgent(BaseAgent):
                 'context_construction_wall_seconds': (
                     context_construction_wall_seconds
                 ),
+                'context_construction_breakdown_seconds': context_breakdown,
                 'model_response_processing_wall_seconds': max(
                     0.0,
                     time.perf_counter() - model_call_finished,
@@ -4796,6 +4908,7 @@ class RTAgent(BaseAgent):
             penalty = COLLISION_PENALTY_HIGH
 
         self._advance_feedback_recovery(penalty)
+        collision_details['collision_penalty_seconds'] = float(penalty)
         self.logger.info(f'Collision intensity effect: avg_intensity={avg_intensity:.1f}, penalty={penalty}s')
 
     def _advance_feedback_recovery(self, seconds):
@@ -5528,6 +5641,7 @@ class RTAgent(BaseAgent):
             # Save a structured manifest alongside the human-readable transcript.
             manifest = {
                 'artifact_schema_version': 'execution_alignment_v4',
+                'feedback_protocol_version': 'audit_20261209_v1',
                 'step': step_num,
                 'decision_index': decision_index,
                 'traffic_policy': prompt_data.get(
@@ -5566,6 +5680,7 @@ class RTAgent(BaseAgent):
                 # measured result of executing the selected move.
                 'observation_geometry': observation_geometry,
                 'waypoint_execution': prompt_data.get('waypoint_execution'),
+                'wedge_recovery': prompt_data.get('wedge_recovery'),
                 'turn_execution': prompt_data.get('turn_execution'),
                 'vlm_proposed_action': prompt_data.get('vlm_proposed_action'),
                 'safety_filter': prompt_data.get('safety_filter'),

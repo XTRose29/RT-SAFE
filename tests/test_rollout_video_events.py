@@ -116,7 +116,7 @@ class RolloutVideoEventTests(unittest.TestCase):
             },
         ]
 
-        with self.assertRaisesRegex(RuntimeError, "Non-positive"):
+        with self.assertRaisesRegex(RuntimeError, "Invalid simulation"):
             simulation_frame_durations(manifests)
 
     def test_structured_red_light_launch_is_labeled_with_event_time(self):

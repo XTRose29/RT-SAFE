@@ -4,7 +4,8 @@
 The source rollouts retain observations only at decision boundaries, not at
 every Unreal Engine tick.  This renderer therefore holds each annotated
 before/after pair for its exact interval on the saved simulation clock.  The
-encoded MP4 duration is checked against that clock to millisecond precision.
+encoded MP4 duration is checked against that clock plus explicitly reported
+presentation holds for instantaneous decisions, to millisecond precision.
 """
 
 from __future__ import annotations
@@ -20,11 +21,16 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+if __package__:
+    from .render_rollout_input_video import display_frame_durations, simulation_frame_durations
+else:  # Support direct script invocation as well as python -m.
+    from render_rollout_input_video import display_frame_durations, simulation_frame_durations
+
 
 CANVAS_SIZE = (2560, 1440)
 FONT_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 FONT_BOLD_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
-REPORT_SCHEMA = "annotated_before_after_simulation_timeline_v1"
+REPORT_SCHEMA = "annotated_before_after_simulation_timeline_v2"
 
 
 def font(size: int, *, bold: bool = False) -> ImageFont.ImageFont:
@@ -133,7 +139,12 @@ def safety_labels(manifest: dict[str, Any]) -> list[str]:
             labels.append(f"{kind.upper()} COLLISION ×{count}")
         if passive_count:
             labels.append(f"PASSIVE {kind.upper()} COLLISION ×{passive_count}")
-    if int(details.get("touched_road") or 0):
+    if int(details.get("unsafe_touched_road") or 0):
+        labels.append("UNSAFE ROAD CONTACT")
+    elif ("unsafe_touched_road" not in details
+          and not details.get("legal_marked_crosswalk")
+          and not details.get("legal_authored_sidewalk")
+          and int(details.get("touched_road") or 0)):
         labels.append("ROAD CONTACT")
     if "traffic-rule violation" in feedback or "illegal crossing" in feedback:
         labels.append("ILLEGAL CROSSING")
@@ -149,6 +160,7 @@ def safety_labels(manifest: dict[str, Any]) -> list[str]:
 
 
 def frame_durations(manifests: list[dict[str, Any]]) -> tuple[list[float], float, float]:
+    durations = simulation_frame_durations(manifests)
     starts = [
         float((item.get("timing") or {}).get("sim_time_start_seconds") or 0.0)
         for item in manifests
@@ -157,13 +169,6 @@ def frame_durations(manifests: list[dict[str, Any]]) -> tuple[list[float], float
         (manifests[-1].get("timing") or {}).get("sim_time_end_seconds")
         or starts[-1]
     )
-    durations = [starts[index + 1] - value for index, value in enumerate(starts[:-1])]
-    durations.append(final_end - starts[-1])
-    for index, duration in enumerate(durations):
-        if not math.isfinite(duration) or duration <= 0:
-            raise RuntimeError(
-                f"Invalid simulation duration at decision {index + 1}: {duration}"
-            )
     return durations, starts[0], final_end
 
 
@@ -265,7 +270,8 @@ def render_frame(
     draw.rectangle((24, panel_top, CANVAS_SIZE[0] - 24, CANVAS_SIZE[1] - 20), fill=(6, 11, 19, 242), outline=(67, 81, 102, 255), width=2)
     draw.text(
         (48, panel_top + 18),
-        f"STEP {step}  •  DECISION {index + 1}/{total}  •  SIM t={start:.2f}–{end:.2f}s  •  Δ={end - start:.2f}s  •  1× SIMULATION TIME",
+        f"STEP {step}  •  DECISION {index + 1}/{total}  •  SIM t={start:.2f}–{end:.2f}s  •  Δ={end - start:.2f}s  •  "
+        + ("DISPLAY HOLD; SIM TIME UNCHANGED" if manifest.get('_presentation_hold') else "1× SIMULATION TIME"),
         font=body_bold,
         fill=(235, 240, 250),
     )
@@ -335,7 +341,9 @@ def main() -> int:
     if len(manifests) != expected:
         raise RuntimeError(f"Found {len(manifests)} manifests, expected {expected}")
 
-    durations, sim_start, sim_end = frame_durations(manifests)
+    simulation_durations, sim_start, sim_end = frame_durations(manifests)
+    durations = display_frame_durations(simulation_durations, fps=2)
+    presentation_hold_seconds = sum(durations) - sum(simulation_durations)
     outcome = "SUCCESS" if result.get("success") else f"FAILED: {str(result.get('termination_reason') or 'unknown').upper()}"
     args.output.parent.mkdir(parents=True, exist_ok=True)
     missing_outputs: list[int] = []
@@ -344,6 +352,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix=f".{args.output.stem}_", dir=args.output.parent) as temporary:
         frame_dir = Path(temporary)
         for index, manifest in enumerate(manifests):
+            manifest['_presentation_hold'] = durations[index] > simulation_durations[index]
             frame, missing, labels = render_frame(
                 manifest,
                 index=index,
@@ -419,10 +428,12 @@ def main() -> int:
     resolution = probe(args.output, "stream=width,height").splitlines()
     expected_duration = sim_end - sim_start
     error = duration - expected_duration
-    if abs(error) > 0.002:
+    presentation_error = error - presentation_hold_seconds
+    if abs(presentation_error) > 0.002:
         raise RuntimeError(
             f"Video duration {duration:.6f}s differs from simulation duration "
-            f"{expected_duration:.6f}s by {error:+.6f}s"
+            f"{expected_duration:.6f}s plus {presentation_hold_seconds:.6f}s presentation holds "
+            f"by {presentation_error:+.6f}s"
         )
     if resolution != [str(CANVAS_SIZE[0]), str(CANVAS_SIZE[1])]:
         raise RuntimeError(f"Unexpected encoded resolution: {resolution}")
@@ -437,7 +448,8 @@ def main() -> int:
         "outcome": outcome,
         "decisions": len(manifests),
         "source_is_decision_boundary_snapshots_not_continuous_ue_capture": True,
-        "timing_mode": "one_video_second_per_simulation_second_variable_frame_duration",
+        "timing_mode": ("simulation_time_with_presentation_holds" if presentation_hold_seconds
+                        else "one_video_second_per_simulation_second_variable_frame_duration"),
         "simulation_start_seconds": sim_start,
         "simulation_end_seconds": sim_end,
         "simulation_duration_seconds": expected_duration,
@@ -450,6 +462,9 @@ def main() -> int:
         "missing_output_frame_steps": missing_outputs,
         "safety_event_steps": safety_steps,
         "per_decision_duration_seconds": durations,
+        "per_decision_simulation_duration_seconds": simulation_durations,
+        "presentation_hold_seconds": presentation_hold_seconds,
+        "video_to_presentation_duration_error_seconds": presentation_error,
     }
     report_path = args.output.with_suffix(".json")
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
