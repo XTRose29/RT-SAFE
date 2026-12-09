@@ -569,22 +569,25 @@ class RTLLM(BaseLLM):
         return f'data:{mime_type};base64,{self._process_image(image)}'
 
     def _parse_structured_response(self, response_text):
-        """Parse structured text response into RTActionSpace object."""
+        """Parse the final action block, keeping its parameter in that block.
+
+        A correction supersedes earlier actions even when it is invalid or
+        incomplete. Never silently fall back to a withdrawn executable action.
+        """
         action_type = None
         action_param = None
         reasoning = None
         
         try:
-            # Extract action type (Action: move_to / turn_around / wait)
-            # Select the first *recognized* Action line. Some APIs echo the
-            # bracketed output template before emitting the actual response;
-            # treating that template echo as the action discards an otherwise
-            # valid decision later in the same response.
-            for action_match in re.finditer(
-                r'^\s*Action:\s*([^\n\r]+)',
+            action_matches = list(re.finditer(
+                r'^[ \t]*Action:[ \t]*([^\n\r]*)',
                 response_text,
                 re.IGNORECASE | re.MULTILINE,
-            ):
+            ))
+            block = response_text
+            if action_matches:
+                action_match = action_matches[-1]
+                block = response_text[action_match.end():]
                 raw = (
                     action_match.group(1)
                     .strip()
@@ -593,29 +596,27 @@ class RTLLM(BaseLLM):
                     .replace('_', '')
                 )
                 action_type = ACTION_ALIASES.get(raw)
-                if action_type:
-                    break
             
             # Extract param (Param: 1-7 / L30 etc / 1-3)
-            param_match = re.search(r'^\s*Param:\s*([^\n\r]+)', response_text, re.IGNORECASE | re.MULTILINE)
+            param_match = re.search(r'^[ \t]*Param:[ \t]*([^\n\r]*)', block, re.IGNORECASE | re.MULTILINE)
             if param_match:
                 action_param = param_match.group(1).strip()
                 if action_type == WAIT:
-                    wait_param_match = re.search(r'\b([123])\b', action_param)
+                    wait_param_match = re.fullmatch(r'([123])', action_param)
                     if wait_param_match:
                         action_param = wait_param_match.group(1)
                 elif action_type == MOVE_TO:
-                    move_param_match = re.search(r'\b([1-7])\b', action_param)
+                    move_param_match = re.fullmatch(r'([1-7])', action_param)
                     if move_param_match:
                         action_param = move_param_match.group(1)
                 elif action_type == TURN_AROUND:
-                    turn_param_match = re.search(r'\b([LR]\s*(?:30|60|90))\b', action_param, re.IGNORECASE)
+                    turn_param_match = re.fullmatch(r'([LR][ \t]*(?:30|60|90))', action_param, re.IGNORECASE)
                     if turn_param_match:
                         action_param = turn_param_match.group(1).upper().replace(' ', '')
             
             # Fallback: try Waypoint for move_to (param 1-7)
             if not action_param and action_type == MOVE_TO:
-                wp_match = re.search(r'Waypoint:\s*([1-7])', response_text, re.IGNORECASE)
+                wp_match = re.search(r'^[ \t]*Waypoint:[ \t]*([1-7])[ \t]*$', block, re.IGNORECASE | re.MULTILINE)
                 if wp_match:
                     action_param = wp_match.group(1)
 
@@ -635,7 +636,7 @@ class RTLLM(BaseLLM):
             
             # Fallback: try Waypoint for turn_around (L30/R30 etc)
             if not action_param and action_type == TURN_AROUND:
-                turn_match = re.search(r'Waypoint:\s*([LR][3690]+)', response_text, re.IGNORECASE)
+                turn_match = re.search(r'^[ \t]*Waypoint:[ \t]*([LR](?:30|60|90))[ \t]*$', block, re.IGNORECASE | re.MULTILINE)
                 if turn_match:
                     action_param = turn_match.group(1).upper()
                     if '90' in action_param:
@@ -647,7 +648,7 @@ class RTLLM(BaseLLM):
             
             # Fallback: try Wait duration for wait
             if not action_param and action_type == WAIT:
-                dur_match = re.search(r'Wait duration:\s*([123])', response_text, re.IGNORECASE)
+                dur_match = re.search(r'^[ \t]*Wait duration:[ \t]*([123])[ \t]*$', block, re.IGNORECASE | re.MULTILINE)
                 if dur_match:
                     action_param = dur_match.group(1)
             

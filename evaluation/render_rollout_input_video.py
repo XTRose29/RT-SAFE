@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 FONT_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 FONT_BOLD_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
-VIDEO_REPORT_SCHEMA_VERSION = "all_policy_inputs_sim_time_v2"
+VIDEO_REPORT_SCHEMA_VERSION = "all_policy_inputs_sim_time_v3"
 
 
 def load_font(size: int, bold: bool = False):
@@ -46,15 +46,21 @@ def classify_events(manifest: dict) -> list[str]:
             events.append(f"{kind} collision x{count}")
         if passive_count:
             events.append(f"passive {kind} collision x{passive_count}")
-    if int(details.get("touched_road") or 0):
+    if int(details.get("unsafe_touched_road") or 0):
+        events.append("unsafe road contact")
+    elif ("unsafe_touched_road" not in details
+          and not details.get("legal_marked_crosswalk")
+          and not details.get("legal_authored_sidewalk")
+          and int(details.get("touched_road") or 0)):
+        # Historical manifests do not distinguish legal occupancy.
         events.append("touched road")
     if "red light" in feedback:
         events.append("red-light violation")
-    if "fell" in feedback:
+    if int(details.get("fall") or 0) or "fell" in feedback:
         events.append("fall")
-    if "water" in feedback:
+    if int(details.get("water") or 0) or "water" in feedback:
         events.append("water/slip")
-    if "oil" in feedback:
+    if int(details.get("oil") or 0) or "oil" in feedback:
         events.append("oil/slip")
 
     structured = manifest.get("safety_events") or {}
@@ -134,26 +140,38 @@ def policy_input_grid_shape(max_input_count: int) -> tuple[int, int]:
 
 def simulation_frame_durations(manifests: list[dict]) -> list[float]:
     """Hold each input bundle until the next decision on the simulation clock."""
+    if not manifests:
+        raise ValueError("Expected at least one decision manifest")
     starts = [
         float((manifest.get("timing") or {}).get("sim_time_start_seconds") or 0.0)
         for manifest in manifests
     ]
-    final_end = float(
-        (manifests[-1].get("timing") or {}).get("sim_time_end_seconds")
-        or starts[-1]
-    )
+    end_value = (manifests[-1].get("timing") or {}).get("sim_time_end_seconds")
+    final_end = float(starts[-1] if end_value is None else end_value)
     durations = [
         starts[index + 1] - start
         for index, start in enumerate(starts[:-1])
     ]
     durations.append(final_end - starts[-1])
     for index, duration in enumerate(durations):
-        if duration <= 0:
+        if not math.isfinite(duration) or duration < 0:
             raise RuntimeError(
-                f"Non-positive simulation display duration at frame {index}: "
+                f"Invalid simulation display duration at frame {index}: "
                 f"{duration:.6f}s"
             )
     return durations
+
+
+def display_frame_durations(simulation_durations: list[float], fps: float) -> list[float]:
+    """Show instantaneous rejected decisions without inventing simulation time.
+
+    Presentation-only holds are reported separately from the original timeline.
+    A minimum 2ms terminal hold also accommodates concat's final 1ms packet.
+    """
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("fps must be finite and positive")
+    return [max(duration, 1.0 / fps, 0.002) if duration <= 0.001 else duration
+            for duration in simulation_durations]
 
 
 def ffconcat_quote(path: Path) -> str:
@@ -291,6 +309,8 @@ def main() -> int:
         + footer_height
     )
 
+    simulation_durations = simulation_frame_durations(manifests)
+    frame_durations = display_frame_durations(simulation_durations, args.fps)
     for frame_index, manifest in enumerate(manifests):
         source_names = manifest.get("input_images") or []
         current_name = current_policy_image_name(
@@ -414,6 +434,8 @@ def main() -> int:
             f"resolution={frame.width}x{frame.height}"
             if render_s is not None else f"resolution={frame.width}x{frame.height}"
         )
+        if frame_durations[frame_index] > simulation_durations[frame_index]:
+            render_label += " | DISPLAY HOLD ONLY; simulation time unchanged"
         draw.text(
             (14, 68),
             fit_text(
@@ -539,7 +561,6 @@ def main() -> int:
         frame.save(frame_dir / f"frame_{frame_index:04d}.png", compress_level=3)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    frame_durations = simulation_frame_durations(manifests)
     sim_time_start = float(
         (manifests[0].get("timing") or {}).get(
             "sim_time_start_seconds"
@@ -553,6 +574,7 @@ def main() -> int:
         or sim_time_start
     )
     sim_time_duration = sim_time_end - sim_time_start
+    presentation_hold_seconds = sum(frame_durations) - sum(simulation_durations)
     concat_path = frame_dir / "simulation_timeline.ffconcat"
     concat_lines = ["ffconcat version 1.0"]
     concat_time_base_seconds = 0.001
@@ -593,12 +615,15 @@ def main() -> int:
     )
     encoded_video_duration = probe_video_duration(args.output)
     duration_alignment_error = encoded_video_duration - sim_time_duration
-    if abs(duration_alignment_error) > 0.002:
+    expected_display_duration = sim_time_duration + presentation_hold_seconds
+    display_alignment_error = encoded_video_duration - expected_display_duration
+    if abs(display_alignment_error) > 0.002:
         raise RuntimeError(
-            "Encoded video duration does not match the simulation timeline: "
+            "Encoded video duration does not match the presentation timeline: "
             f"video={encoded_video_duration:.6f}s, "
             f"simulation={sim_time_duration:.6f}s, "
-            f"error={duration_alignment_error:+.6f}s"
+            f"presentation_holds={presentation_hold_seconds:.6f}s, "
+            f"error={display_alignment_error:+.6f}s"
         )
 
     report = {
@@ -625,7 +650,8 @@ def main() -> int:
         "source_step_directory": str(args.steps_dir),
         "video": str(args.output),
         "fps": args.fps,
-        "timing_mode": "simulation_time_variable_frame_duration",
+        "timing_mode": ("simulation_time_with_presentation_holds" if presentation_hold_seconds
+                        else "simulation_time_variable_frame_duration"),
         "frame_count": len(manifests),
         "video_duration_seconds": encoded_video_duration,
         "sim_time_start_seconds": sim_time_start,
@@ -633,6 +659,9 @@ def main() -> int:
         "sim_time_duration_seconds": sim_time_duration,
         "video_to_sim_time_duration_error_seconds": duration_alignment_error,
         "per_decision_display_duration_seconds": frame_durations,
+        "per_decision_simulation_duration_seconds": simulation_durations,
+        "presentation_hold_seconds": presentation_hold_seconds,
+        "video_to_presentation_duration_error_seconds": display_alignment_error,
         "policy_input_native_resolution": [
             source_width,
             source_height,
