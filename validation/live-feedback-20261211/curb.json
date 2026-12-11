@@ -1,0 +1,134 @@
+[
+  {
+    "case": "outward_curb",
+    "passed": true,
+    "start": [
+      20367.857,
+      711.505
+    ],
+    "target": [
+      20567.857,
+      711.505
+    ],
+    "position": [
+      20567.857,
+      711.505,
+      95.632
+    ],
+    "after_wait": [
+      20567.857,
+      711.505,
+      95.632
+    ],
+    "camera_xy_error_cm": 0.0,
+    "accepted_floor_height_cm": 95.632,
+    "elapsed": 1.147299,
+    "stop": null,
+    "settling": [
+      {
+        "native_seconds": 0.11441899999999997,
+        "before_cm": [
+          20405.996,
+          711.505,
+          92.15
+        ],
+        "settled_cm": [
+          20405.996,
+          711.505,
+          93.971
+        ],
+        "height_rise_cm": 1.820999999999998,
+        "retried": true,
+        "cleared": true
+      }
+    ]
+  },
+  {
+    "case": "outward_curb",
+    "passed": true,
+    "start": [
+      20322.652,
+      767.301
+    ],
+    "target": [
+      20522.652,
+      767.301
+    ],
+    "position": [
+      20522.652,
+      767.301,
+      95.818
+    ],
+    "after_wait": [
+      20522.652,
+      767.301,
+      95.818
+    ],
+    "camera_xy_error_cm": 0.0,
+    "accepted_floor_height_cm": 95.818,
+    "elapsed": 1.145742,
+    "stop": null,
+    "settling": [
+      {
+        "native_seconds": 0.114981,
+        "before_cm": [
+          20406.067,
+          767.301,
+          92.15
+        ],
+        "settled_cm": [
+          20406.067,
+          767.301,
+          93.972
+        ],
+        "height_rise_cm": 1.8219999999999885,
+        "retried": true,
+        "cleared": true
+      }
+    ]
+  },
+  {
+    "case": "outward_curb",
+    "passed": true,
+    "start": [
+      20112.111,
+      670.846
+    ],
+    "target": [
+      20504.7622,
+      747.1682
+    ],
+    "position": [
+      20504.762,
+      747.168,
+      95.818
+    ],
+    "after_wait": [
+      20504.762,
+      747.168,
+      95.818
+    ],
+    "camera_xy_error_cm": 0.0,
+    "accepted_floor_height_cm": 95.818,
+    "elapsed": 2.146967,
+    "stop": null,
+    "settling": [
+      {
+        "native_seconds": 0.11481399999999997,
+        "before_cm": [
+          20406.035,
+          727.978,
+          92.15
+        ],
+        "settled_cm": [
+          20406.035,
+          727.978,
+          93.978
+        ],
+        "height_rise_cm": 1.8279999999999887,
+        "retried": true,
+        "cleared": true
+      }
+    ]
+  }
+]

@@ -12,6 +12,8 @@ from simworld.traffic.base.traffic_signal import TrafficSignalState
 from base.rt_communicator import RTCommunicator
 from base.rt_action_space import RTActionSpace, MOVE_TO, TURN_AROUND, WAIT
 from base.rt_evaluator import RTEvaluator
+from utils.runtime_policies import (CURB_SETTLE_SECONDS, CURB_SETTLE_MIN_RISE_CM,
+                                    CURB_SETTLE_MAX_RISE_CM)
 from base.rt_traffic_system import (
     IntersectionPhase,
     TrafficPhaseTiming,
@@ -113,7 +115,9 @@ BUILDING_COLLISION_REPEAT_LIMIT = 3
 # a brief crowd jam the agent resolves by itself is left alone), it restores the
 # most recent free-movement pose at least WEDGE_RECOVERY_RESTORE_MIN_DISTANCE_CM
 # away, with the building-collision recovery time penalty. It never terminates
-# the episode. SIMWORLD_WEDGE_RECOVERY_TASK_IDS="3,10" restricts it to listed tasks.
+# the episode. Both ten consecutive failed moves and ten seconds of blocked
+# native time are required. A turn, wait, invalid decision or successful move
+# resets the streak. SIMWORLD_WEDGE_RECOVERY_TASK_IDS="3,10" restricts tasks.
 _WEDGE_RECOVERY_TASKS_ENV = os.environ.get('SIMWORLD_WEDGE_RECOVERY_TASK_IDS', 'all').strip()
 WEDGE_RECOVERY_ALL_TASKS = _WEDGE_RECOVERY_TASKS_ENV.lower() == 'all'
 WEDGE_RECOVERY_TASK_IDS = frozenset(
@@ -729,7 +733,8 @@ class RTAgent(BaseAgent):
             'building': 0,
             'vehicle': 0,
         }
-        passive_collision_details = inference_safety_events
+        passive_collision_details = dict(inference_safety_events)
+        passive_collision_details['human_counter_semantics'] = self._human_counter_semantics()
         # A move_to action denotes the metric waypoint rendered in the input
         # image.  Use distance/speed timing so 1m, 2m, and 4m candidates remain
         # physically reachable at the advertised constant walking speed.
@@ -801,30 +806,55 @@ class RTAgent(BaseAgent):
         concurrent_started = None
         concurrent_native_started = None
         concurrent_native_seconds = None
+        planning_native_started = None
+        planning_window_started = None
+        planning_native_seconds = None
+        planning_window_seconds = None
+        inference_resume_wall_seconds = 0.0
+        inference_resume_native_seconds = 0.0
         if run_ue_during_planning:
             concurrent_native_started = self._native_game_time()
             self.communicator.unrealcv.resume_simulation()
             concurrent_started = time.perf_counter()
         try:
+            if concurrent_started is not None:
+                planning_native_started = concurrent_native_started
+                if self.step_num == 0 and concurrent_native_started is not None:
+                    # Resume acknowledgement does not mean a physics tick has
+                    # happened. Do not start the first model window on a cold,
+                    # stationary game clock. All readiness exposure remains
+                    # included in native episode time and passive collisions.
+                    deadline = concurrent_started + 2.0
+                    while True:
+                        planning_native_started = self._native_game_time()
+                        if planning_native_started > concurrent_native_started:
+                            break
+                        if time.perf_counter() >= deadline:
+                            raise RuntimeError('Native inference clock did not start after resume')
+                        time.sleep(0.001)
+                    inference_resume_native_seconds = planning_native_started - concurrent_native_started
+                planning_window_started = time.perf_counter()
+                inference_resume_wall_seconds = planning_window_started - concurrent_started
             action, time_cost, char_count, completion_tokens, prompt_data = self.plan(observation, mode)
         finally:
             if concurrent_started is not None:
+                if planning_window_started is not None:
+                    planning_window_seconds = max(0.0, time.perf_counter() - planning_window_started)
                 concurrent_thinking_seconds = max(
                     0.0,
                     time.perf_counter() - concurrent_started,
                 )
                 self.communicator.unrealcv.pause_simulation()
                 if concurrent_native_started is not None:
+                    native_finished = self._native_game_time()
                     concurrent_native_seconds = max(
-                        0.0, self._native_game_time() - concurrent_native_started)
+                        0.0, native_finished - concurrent_native_started)
+                    if planning_native_started is not None:
+                        planning_native_seconds = max(0.0, native_finished - planning_native_started)
                 if thinking_pose is not None:
                     self._restore_stationary_pose(*thinking_pose)
         planning_wall_seconds = time.perf_counter() - planning_started
         if concurrent_thinking_seconds is not None:
-            concurrent_thinking_seconds = round(
-                concurrent_thinking_seconds,
-                2,
-            )
             modeled_thinking_seconds = (concurrent_native_seconds
                                        if concurrent_native_seconds is not None
                                        else concurrent_thinking_seconds)
@@ -861,7 +891,16 @@ class RTAgent(BaseAgent):
                                                   else None),
                 'inference_exposure_native_seconds': concurrent_native_seconds,
                 'inference_window_wall_seconds': concurrent_thinking_seconds,
-                'inference_window_scope': 'whole_plan_including_context_construction',
+                'inference_window_scope': 'resume_readiness_and_whole_plan_including_context_construction',
+                'inference_resume_readiness_wall_seconds': inference_resume_wall_seconds,
+                'inference_resume_readiness_native_seconds': inference_resume_native_seconds,
+                'planning_window_wall_seconds': planning_window_seconds,
+                'planning_exposure_native_seconds': planning_native_seconds,
+                'planning_wall_minus_native_seconds': (
+                    planning_window_seconds - planning_native_seconds
+                    if planning_window_seconds is not None and planning_native_seconds is not None
+                    else None
+                ),
                 'inference_wall_minus_native_seconds': (
                     concurrent_thinking_seconds - concurrent_native_seconds
                     if concurrent_thinking_seconds is not None and concurrent_native_seconds is not None
@@ -1844,12 +1883,12 @@ class RTAgent(BaseAgent):
             if ue_unsafe_touched_road
             else None
         )
-        human_collision_delta = self._collision_delta(human_collision, self.last_ue_collision_count['human'])
-        object_collision_delta = self._collision_delta(object_collision, self.last_ue_collision_count['object'])
-        ue_building_collision_delta = self._collision_delta(
-            building_collision,
-            self.last_ue_collision_count['building'],
-        )
+        action_contact_samples = list(getattr(self, 'last_action_safety_samples', []))
+        contact_deltas = self._sampled_contact_deltas(
+            action_contact_samples, (human_collision, object_collision, building_collision))
+        human_collision_delta = contact_deltas['human']
+        object_collision_delta = contact_deltas['object']
+        ue_building_collision_delta = contact_deltas['building']
         physical_off_route_endpoint_miss = bool(
             self._physical_off_route_move_endpoint_missed()
         )
@@ -1888,7 +1927,9 @@ class RTAgent(BaseAgent):
         ) + off_route_move_no_progress
         if human_collision_delta > 0:
             self.collision_count += human_collision_delta
-            feedback += 'You collided with a human. '
+            label = ('character (person or robot dog)' if self._human_counter_semantics()
+                     == 'person_or_robot_dog' else 'human')
+            feedback += f'You collided with a {label}. '
         if object_collision_delta > 0:
             self.collision_count += object_collision_delta
             feedback += 'You collided with an object. '
@@ -1954,6 +1995,7 @@ class RTAgent(BaseAgent):
                 'ue_counters_plus_launched_vehicle_swept_radius_v2'
             ),
             'human': human_collision_delta,
+            'human_counter_semantics': self._human_counter_semantics(),
             'object': object_collision_delta,
             'building': building_collision_delta,
             'vehicle': vehicle_collisions,
@@ -2057,16 +2099,21 @@ class RTAgent(BaseAgent):
             # movement has ended. Advance the baseline here so these contacts
             # cannot leak into the next inference window's passive count.
             final_state = self.communicator.get_states(self.name)
+            recovery_samples = samples[len(action_contact_samples):]
+            recovery_deltas = self._sampled_contact_deltas(recovery_samples, final_state[:3])
             recovery_contacts = {}
             for kind, count in zip(('human', 'object', 'building'), final_state[:3]):
-                delta = self._collision_delta(count, self.last_ue_collision_count[kind])
+                delta = recovery_deltas[kind]
                 recovery_contacts[kind] = delta
                 collision_details[kind] += delta
                 self.collision_count += delta
                 self.last_ue_collision_count[kind] = count
                 collision_details['state_' + kind] = count
                 if delta:
-                    feedback += f'During recovery, you collided with a {kind}. '
+                    label = ('character (person or robot dog)' if kind == 'human'
+                             and self._human_counter_semantics() == 'person_or_robot_dog'
+                             else kind)
+                    feedback += f'During recovery, you collided with a {label}. '
             self._add_collision_type_counts(self.collision_type_counts,
                 recovery_contacts['human'], recovery_contacts['object'], recovery_contacts['building'])
             collision_details['recovery_collision_details'] = recovery_contacts
@@ -2718,6 +2765,33 @@ class RTAgent(BaseAgent):
             return current_count - previous_count
         return current_count
 
+    def _sampled_contact_deltas(self, samples, endpoint):
+        """Preserve observed increments even if a later native read resets.
+
+        This is counter accounting, not an inferred actor-contact tracker.
+        Swept benchmark actions never issue a counter-resetting MoveTo merely
+        to anchor a turn/wait. Repeated reads of an unchanged counter add zero.
+        """
+        result = {}
+        for kind, final in zip(('human', 'object', 'building'), endpoint):
+            previous = self.last_ue_collision_count[kind]
+            total = 0
+            for sample in samples:
+                if sample.get('phase') == 'during_inference':
+                    continue  # already counted in the passive window
+                if kind + '_counter' not in sample:
+                    continue
+                current = int(sample[kind + '_counter'])
+                total += self._collision_delta(current, previous)
+                previous = current
+            result[kind] = total + self._collision_delta(final, previous)
+        return result
+
+    def _human_counter_semantics(self):
+        return ('person_or_robot_dog' if getattr(
+            self.communicator, 'human_counter_includes_robot_dogs', False) is True
+            else 'person')
+
     def _add_collision_type_counts(self, target: dict, human: int, obj: int, building: int):
         target['human'] = target.get('human', 0) + max(0, int(human or 0))
         target['object'] = target.get('object', 0) + max(0, int(obj or 0))
@@ -3068,6 +3142,7 @@ class RTAgent(BaseAgent):
             ),
             'endpoint_tolerance_cm': WAYPOINT_REACHED_TOLERANCE_CM,
             'sweep_samples': list(getattr(self, 'last_swept_move_samples', [])),
+            'curb_settle_attempts': list(getattr(self, 'last_move_curb_settle_attempts', [])),
         }
 
     def _should_record_step_data(self, mode: str, prompt_data: dict | None) -> bool:
@@ -4034,7 +4109,9 @@ class RTAgent(BaseAgent):
 
         A blocked sweep stops the action's translation; it must never slide,
         route around the obstacle, or be followed by an endpoint teleport.
-        End the action on the first detected block/contact and retain its pose.
+        A counter contact ends the action immediately. An unclassified block
+        gets at most one native floor-settling tick, and can continue only if
+        the capsule naturally rises and the same swept segment becomes clear.
         """
         ue = self.communicator.unrealcv
         location = tuple(float(v) for v in ue.get_location(self.name))
@@ -4050,6 +4127,8 @@ class RTAgent(BaseAgent):
                             if getattr(self, 'record_action_frames', False) else None)
         next_capture = capture_interval
         elapsed = 0.0
+        settle_elapsed = 0.0
+        self.last_move_curb_settle_attempts = []
         frames = []
         self.last_swept_move_samples = []
         self.last_move_stop_reason = None
@@ -4058,12 +4137,12 @@ class RTAgent(BaseAgent):
         if getattr(self, '_collect_action_safety', False):
             self._sample_action_safety('pre_move', raw=baseline_state)
         blocked = False
-        while elapsed + 1e-6 < duration:
-            chunk = min(0.1, duration - elapsed)
+        while elapsed - settle_elapsed + 1e-6 < duration:
+            chunk = min(0.1, duration - (elapsed - settle_elapsed))
             before_advance = self.sim_time_elapsed
             self._advance_simulation_time(chunk)
             elapsed = round(elapsed + self.sim_time_elapsed - before_advance, 6)
-            requested = start + delta * min(1.0, elapsed / duration)
+            requested = start + delta * min(1.0, (elapsed - settle_elapsed) / duration)
             native = self.communicator.get_states(self.name)
             # A native trip flag can disappear on the very next paused read.
             # Keep this poll even when it was requested for contact counters.
@@ -4097,6 +4176,23 @@ class RTAgent(BaseAgent):
                                                   for cur, old in zip(native[:3], contact_baseline))
             if getattr(self, '_collect_action_safety', False):
                 self._sample_action_safety('after_sweep', raw=native)
+            if (blocked and not native_contact
+                    and not self.last_move_curb_settle_attempts
+                    and not self._terminal_vehicle_collision_pending()):
+                before_settle = self.sim_time_elapsed
+                cleared, native = self._settle_blocked_sweep(requested, contact_baseline)
+                settled_seconds = self.sim_time_elapsed - before_settle
+                elapsed = round(elapsed + settled_seconds, 6)
+                settle_elapsed += settled_seconds
+                blocked = not cleared
+                native_contact = any(self._collision_delta(cur, old) > 0
+                                     for cur, old in zip(native[:3], contact_baseline))
+                self.last_swept_move_samples.append({
+                    'elapsed_s': elapsed, 'sim_time_s': self.sim_time_elapsed,
+                    'requested_cm': self._vector_record(requested),
+                    'actual_cm': self._vector_record(self.position),
+                    'sweep_blocked': blocked, 'phase': 'curb_settle',
+                })
             # Evaluate crossing entry at its executed position, in this decision.
             self.current_traffic_light_snapshot = self._get_traffic_light_snapshot()
             if blocked or native_contact or self._terminal_vehicle_collision_pending():
@@ -4111,9 +4207,47 @@ class RTAgent(BaseAgent):
                 frames.append(frame)
                 next_capture += capture_interval
         self.last_move_elapsed_seconds = elapsed
+        # A verified curb ascent establishes a new floor height. Keep later
+        # stationary anchors from putting the capsule back below that floor.
+        base_height = getattr(self, 'first_person_actor_base_height_cm', None)
+        if base_height is not None and any(s['cleared'] for s in self.last_move_curb_settle_attempts):
+            settled_height = float(ue.get_location(self.name)[2])
+            if 0 < settled_height - base_height <= CURB_SETTLE_MAX_RISE_CM:
+                self.first_person_actor_base_height_cm = settled_height
         # Also synchronize the final camera; blocked actions can have no frames.
         self._sync_first_person_camera()
         return frames
+
+    def _settle_blocked_sweep(self, requested, contact_baseline):
+        """Retry only after native vertical settling, without inventing a step."""
+        ue = self.communicator.unrealcv
+        before = tuple(float(v) for v in ue.get_location(self.name))
+        started = self.sim_time_elapsed
+        self._advance_simulation_time(CURB_SETTLE_SECONDS)
+        settled = tuple(float(v) for v in ue.get_location(self.name))
+        state = self.communicator.get_states(self.name)
+        if getattr(self, '_collect_action_safety', False):
+            self._sample_action_safety('curb_settle', raw=state)
+        rise = settled[2] - before[2]
+        has_contact = any(self._collision_delta(cur, old) > 0
+                          for cur, old in zip(state[:3], contact_baseline))
+        retry = bool(CURB_SETTLE_MIN_RISE_CM <= rise <= CURB_SETTLE_MAX_RISE_CM
+                     and math.hypot(settled[0] - before[0], settled[1] - before[1]) <= 1.0
+                     and not has_contact and not self._terminal_vehicle_collision_pending())
+        actual = settled
+        if retry:
+            actual = ue.move_actor_with_sweep(self.name, (requested.x, requested.y, settled[2]))
+            state = self.communicator.get_states(self.name)
+            if getattr(self, '_collect_action_safety', False):
+                self._sample_action_safety('after_curb_sweep', raw=state)
+        self.position = Vector(actual[0], actual[1])
+        cleared = retry and self.position.distance(requested) <= 0.5
+        self.last_move_curb_settle_attempts.append({
+            'native_seconds': self.sim_time_elapsed - started,
+            'before_cm': list(before), 'settled_cm': list(settled),
+            'height_rise_cm': rise, 'retried': retry, 'cleared': cleared,
+        })
+        return cleared, state
 
     def _record_executed_move_distance(self, move_start: Vector):
         """Accumulate physical translation before any collision rollback."""
@@ -4421,60 +4555,31 @@ class RTAgent(BaseAgent):
             float(value)
             for value in self.communicator.unrealcv.get_orientation(self.name)
         )
-        self.communicator.rt_agent_turn_around(self.name, angle, clockwise)
         action_time = 1
-        lock_turn_position = bool(getattr(self, 'task_edges', None))
-        raw_position_drift_cm = None
-        if self.use_action_frames:
-            if lock_turn_position:
-                intermediate_frames, raw_position_drift_cm = (
-                    self._advance_turn_with_position_lock(
-                        action_time,
-                        turn_anchor,
-                        capture_interval=POLICY_ACTION_FRAME_INTERVAL_S,
-                    )
-                )
-            else:
-                intermediate_frames = (
-                    self._advance_simulation_time_with_capture(action_time)
-                )
-            self.action_frames = intermediate_frames
-        elif getattr(self, 'record_action_frames', False):
-            capture_interval = getattr(
-                self,
-                'record_action_capture_interval_s',
-                0.25,
-            )
-            if lock_turn_position:
-                self.recording_action_frames, raw_position_drift_cm = (
-                    self._advance_turn_with_position_lock(
-                        action_time,
-                        turn_anchor,
-                        capture_interval=capture_interval,
-                    )
-                )
-            else:
-                self.recording_action_frames = (
-                    self._advance_simulation_time_with_capture(
-                        action_time,
-                        capture_interval=capture_interval,
-                    )
-                )
-        elif lock_turn_position:
-            _, raw_position_drift_cm = self._advance_turn_with_position_lock(
-                action_time,
-                turn_anchor,
-            )
+        capture_interval = (POLICY_ACTION_FRAME_INTERVAL_S if self.use_action_frames
+                            else getattr(self, 'record_action_capture_interval_s', 0.25)
+                            if getattr(self, 'record_action_frames', False) else None)
+        frames = []
+        drift = None
+        if getattr(self, 'task_edges', None):
+            # Rotate_Angle resets native counters and adds root translation.
+            # Preserve the chosen yaw/time without that Blueprint action setup.
+            frames, drift = self._advance_turn_with_position_lock(
+                action_time, turn_anchor, capture_interval=capture_interval,
+                rotation=(turn_orientation, float(angle) * (1 if clockwise else -1)))
         else:
-            self._advance_simulation_time(action_time)
-        self._anchor_completed_turn(
-            turn_anchor,
-            turn_orientation,
-            angle,
-            clockwise,
-            observation_position,
-            raw_position_drift_cm,
-        )
+            self.communicator.rt_agent_turn_around(self.name, angle, clockwise)
+            if capture_interval is not None:
+                frames = self._advance_simulation_time_with_capture(
+                    action_time, capture_interval=capture_interval)
+            else:
+                self._advance_simulation_time(action_time)
+        if self.use_action_frames:
+            self.action_frames = frames
+        elif getattr(self, 'record_action_frames', False):
+            self.recording_action_frames = frames
+        self._anchor_completed_turn(turn_anchor, turn_orientation, angle, clockwise,
+                                    observation_position, drift)
         return action_time
 
     def _advance_turn_with_position_lock(
@@ -4482,6 +4587,7 @@ class RTAgent(BaseAgent):
         total_seconds,
         exact_location,
         capture_interval=None,
+        rotation=None,
     ):
         """Advance a turn without allowing its montage to walk the actor.
 
@@ -4489,8 +4595,9 @@ class RTAgent(BaseAgent):
         root translation within a 0.5-second controller interval. Advance in
         0.25-second lock intervals so the legitimate montage motion is
         re-anchored before it can trip the fail-closed displacement guard.
-        Reassert only the accepted position while leaving UE yaw free to
-        render the requested rotation.
+        With ``rotation``, interpolate the requested yaw directly; this avoids
+        the Blueprint montage's counter reset and horizontal root motion.
+        Legacy callers can retain native yaw while locking translation.
         """
         total_seconds = max(0.0, round(float(total_seconds), 2))
         chunk_seconds = min(0.25, capture_interval or 0.25)
@@ -4503,6 +4610,12 @@ class RTAgent(BaseAgent):
             chunk = min(chunk_seconds, total_seconds - elapsed)
             self._advance_simulation_time(chunk)
             elapsed = round(elapsed + chunk, 6)
+            if rotation is not None:
+                initial, yaw_delta = rotation
+                yaw = initial[1] + yaw_delta * min(1.0, elapsed / total_seconds)
+                self.communicator.unrealcv.set_orientation(
+                    (initial[0], (yaw + 180) % 360 - 180, initial[2]), self.name)
+                self.direction = self._ue_yaw_to_route_yaw(yaw)
 
             location = self.communicator.unrealcv.get_location(self.name)
             live = Vector(float(location[0]), float(location[1]))
@@ -4612,7 +4725,7 @@ class RTAgent(BaseAgent):
             for value in self.communicator.unrealcv.get_orientation(self.name)
         )
         cancel_move = getattr(self.communicator, 'rt_agent_move_to', None)
-        if callable(cancel_move):
+        if not getattr(self, 'task_edges', None) and callable(cancel_move):
             cancel_move(self.name, start, 0.05)
         self.communicator.unrealcv.set_location(exact_location, self.name)
         self.communicator.unrealcv.set_orientation(exact_orientation, self.name)
@@ -4772,18 +4885,15 @@ class RTAgent(BaseAgent):
     def _cancel_residual_motion(self):
         """Anchor the UE actor before a non-translational action.
 
-        ``MoveTo`` is implemented by a UE timeline.  Near a route vertex the
-        timeline can still carry a few centimetres of motion after Python has
-        accepted and anchored the waypoint.  Rotating or waiting without
-        replacing that timeline lets the actor drift beyond the curb.  Replace
-        it with a zero-length move at the accepted Python pose, then write that
-        pose after the Blueprint command.  This preserves the visual-only
-        decision and does not alter the requested turn/wait action.
+        Benchmark movement uses sweeps and has no MoveTo timeline to cancel.
+        Never start a zero-length MoveTo here: it resets collision counters and
+        introduces delayed translation. Legacy non-route navigation retains
+        its timeline cancellation. Both paths reassert the accepted pose.
         """
         exact_location, exact_orientation = self._accepted_stationary_pose()
         anchor = Vector(float(exact_location[0]), float(exact_location[1]))
         cancel_move = getattr(self.communicator, 'rt_agent_move_to', None)
-        if callable(cancel_move):
+        if not getattr(self, 'task_edges', None) and callable(cancel_move):
             cancel_move(self.name, anchor, 0.05)
         self.communicator.unrealcv.set_location(exact_location, self.name)
         self.communicator.unrealcv.set_orientation(
@@ -5641,7 +5751,7 @@ class RTAgent(BaseAgent):
             # Save a structured manifest alongside the human-readable transcript.
             manifest = {
                 'artifact_schema_version': 'execution_alignment_v4',
-                'feedback_protocol_version': 'audit_20261209_v1',
+                'feedback_protocol_version': 'live_feedback_20261211_v2',
                 'step': step_num,
                 'decision_index': decision_index,
                 'traffic_policy': prompt_data.get(

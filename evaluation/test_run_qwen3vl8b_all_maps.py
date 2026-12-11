@@ -1292,7 +1292,8 @@ class SuiteConfigurationTests(unittest.TestCase):
         )
         self.assertEqual(
             {
-                "version": "forward_reload_bevel_clearance_detour_recovery_v13",
+                "version": "pedestrian_lane_furniture_clearance_v15",
+                "parked_scooter_lane_clearance_cm": 250.0,
                 "physical_collision_enabled": True,
                 "right_hand_lane_offset_cm": 200.0,
                 "lane_offset_jitter_cm": 0.0,
@@ -1307,12 +1308,10 @@ class SuiteConfigurationTests(unittest.TestCase):
                 "controller_restart_after_s": 6.0,
                 "endpoint_recycle_distance_cm": 125.0,
                 "waypoint_reload_strategy": "nearest_forward_segment",
-                "same_pose_controller_recreation_after_stalled_restarts": 2,
-                "same_pose_recreation_agent_clearance_cm": 325.0,
-                "same_pose_recreation_actor_clearance_cm": 325.0,
-                "same_pose_recreation_tolerance_cm": 25.0,
-                "same_name_respawn_release_timeout_s": 2.0,
-                "same_name_respawn_poll_interval_s": 0.05,
+                "in_place_controller_recovery_after_stalled_restarts": 2,
+                "destructive_same_name_actor_recreation": False,
+                "in_place_recovery_agent_clearance_cm": 325.0,
+                "in_place_recovery_actor_clearance_cm": 325.0,
                 "local_detour_enabled": True,
                 "local_detour_after_stalled_restarts": 1,
                 "local_detour_trigger_distance_cm": 450.0,

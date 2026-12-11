@@ -1,18 +1,19 @@
 {
   "note": "Pinned safety source identity for the clean public snapshot. Retain all protocol checks when deliberately updating these hashes.",
   "sha256": {
-    "base/rt_agent.py": "da94d87087844ed15ef3c9db9cd010ab8490a21f709a4ef96b86f963d97ef006",
-    "manager/world_manager.py": "807d3e71ea948cec5a20fb548d2e5402e417749291a1c356197b7644a47f1100",
-    "llm/prompt.py": "5d9e319e94002fe8ca03317fa350bf745480597a9462798329b625690b5b9c1b",
+    "base/rt_agent.py": "7c817fde02c46311d3251a8ecf72b4dbba94229882591b3a18b10ddf407c9d33",
+    "manager/world_manager.py": "92a5d48be7ad02f516ee81bfcd43c6357c4f397bdf946ffc84fff81973d460fb",
+    "llm/prompt.py": "eeabbda2f1462468ce81d76d33cbd3ea17b5c6cdd3dbbebae4b35d506a4ad2a4",
     "base/rt_unrealcv.py": "f77bf3bf9dcec3ee7f669a7736c9752a976d394d6d9d290386d83e5c1693dfe2",
-    "base/rt_communicator.py": "bfbca03e1a3182b507bc8d4a61eafe19d08e4ee4802a8756a371200d5eef21a5",
+    "base/rt_communicator.py": "a3d72d20d5d7a75b20aca7aefa9ed0ad12f50c7945416c1ac7a8fea645141553",
     "base/rt_traffic_controller.py": "5071e2da545a3f29916a66a2880834495a935103c0ee9e6c5531d677feeb7b1d",
     "SimWorld/simworld/traffic/manager/intersection_manager.py": "569bf44afd108505bcf73f4073012c78098c711b331fa5c4fef068996af43a68",
     "SimWorld/simworld/communicator/unrealcv.py": "aadd67a5cb599a412c21c13246c5e1e2e24324b76baeac47c2c93e5b6b8916d3",
     "llm/rt_llm.py": "cf50464d66be6c17d67e42819adc78a207d24d7be777f08f6873dddbbe0af548",
-    "evaluation/render_rollout_input_video.py": "3d2a47e886cb4684dcb49366cb8463f0a3afde2671974913d4547112b0b6e5fa",
-    "evaluation/render_annotated_rollout_video.py": "4fed088553f12b33095a449ec1c462fdb5eaa05b45eac208f90f650da69dd75b"
+    "evaluation/render_rollout_input_video.py": "835411be6d093afdc62a04f5feda5ad5b823791a2c0f45bd1cc241aa442edcab",
+    "evaluation/render_annotated_rollout_video.py": "ef083c65d022704c6c8f0424dc641ce5a14dd226b214263861034f677a4811ff",
+    "utils/runtime_policies.py": "b2a72283ad130b2dc6a93c27ffd98ae3381c13d086259c90918c6136ba009558"
   },
   "protocol": "execution_alignment_v4",
-  "feedback_protocol": "audit_20261209_v1"
+  "feedback_protocol": "live_feedback_20261211_v2"
 }

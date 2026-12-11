@@ -123,3 +123,61 @@ pedestrian case, task-11 impulse/penalty case, and task-19 wedge recovery under
 both static and realtime modes. Verify native clock advancement and event
 ownership in manifests and output frames. These native runs are not claimed by
 the mock-engine regression suite.
+
+## December 11 native follow-up (stacked on PR #7)
+
+The follow-up uses `live_feedback_20261211_v2`. It addresses the native reports
+without guessing collision identities from proximity:
+
+- An unclassified blocked sweep gets at most one 0.1-second native settling
+  interval. Continuation requires a natural 0.5–10 cm rise, at most 1 cm lateral
+  drift, no new category contact, and a successful sweep to the same requested
+  point. A wall or native contact still stops movement. The extra native time
+  is recorded. A verified ascent updates the accepted floor height, so a later
+  wait does not re-anchor the capsule below the sidewalk.
+- Native `MoveTo` and `Rotate_Angle` both reset contact counters. Benchmark
+  turns interpolate yaw in place; stationary anchors no longer start a new
+  native move. Intermediate counter increments survive a later reset, including
+  during forced recovery, while repeated unchanged reads contribute zero.
+- Parked `GEN_RT_` scooters within 250 cm of a selected scripted pedestrian
+  patrol segment are removed during setup and listed in the motion summary.
+  Other obstacles and dynamic scooters remain. Authored scooters are restored
+  before the next task applies its own clearance rule. This is a versioned
+  scene-setup change applied equally to static and realtime conditions.
+- The native dog Blueprint reports `HumanCollision`, including when its actor
+  is renamed. This API does not provide contact identities. In episodes with
+  spawned robot dogs, feedback, video labels and category metadata therefore
+  explicitly say **person or robot dog**. The legacy `human` numeric field is
+  retained; separately classified person/dog totals remain unavailable.
+- The first concurrent planning window waits for a positive native clock tick
+  before calling the planner (two-second timeout). Readiness exposure remains
+  part of episode time and passive contact accounting. Separate readiness and
+  planning wall/native fields expose residual scheduling gaps; no catch-up
+  simulation or assumed wall-time substitution is introduced.
+- Runtime and suite manifests share movement/pedestrian policy definitions.
+  Wedge metadata now includes the existing ten-move **and** ten-native-second
+  requirement and its reset conditions.
+
+History: strict sweep-and-stop entered in `589f172`, explaining why native curb
+settling needed an explicit continuation rule. The zero-length stationary
+anchor is already present in the first public commit `b0c48aa`; the native
+rotation reset was confirmed experimentally. These are not regressions newly
+introduced by PR #7. Source history alone cannot date the Blueprint behavior.
+
+`tools/validate_live_feedback.py` reproduces isolated native checks on an owned
+RT15 instance (use `--prepare` once). Never target a running campaign. Results
+are retained under `validation/live-feedback-20261211/`: three original curb
+starts, human/dog sustained contact sequences, five fresh-actor planning
+windows with invalid output, the reported scooter obstruction, and ten-blocked-
+move recovery. The planning check uses a scripted 250 ms response; it makes no
+model/API calls. These controlled checks do not claim an all-map LLM campaign
+or separate dog/person contact identification. Existing SPL/arrival definitions
+and the default eye-height offset are unchanged.
+
+Use a new run directory for this protocol; old and new runs are different
+evaluation conditions. Source-hash campaign guards remain enabled.
+
+The final pinned-dependency Python suite passed: **871 passed, 1 skipped,
+498 subtests passed**. This includes camera/turn alignment, reset/transient
+contact accounting, recovery ownership, invalid decisions, campaign source
+guards, and both video renderers. No frontend source changed in this follow-up.

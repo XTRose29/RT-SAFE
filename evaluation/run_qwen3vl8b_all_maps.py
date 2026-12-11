@@ -50,6 +50,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from utils.evaluation_metrics import aggregate_metrics
+from utils.runtime_policies import SCRIPTED_PEDESTRIAN_MOTION_POLICY, MOVEMENT_TIMING_POLICY
 LOCAL_DEPS = REPO_ROOT / ".py312deps"
 DEFAULT_UE_LAUNCHER = Path(
     os.environ.get(
@@ -324,18 +325,7 @@ def build_suite_config(
             ),
             "mapped_static_obstacles_in_model_context": 0,
         },
-        "movement_timing_policy": {
-            "version": "swept_segment_stop_on_contact_v3",
-            "nominal_speed_cm_s": 200.0,
-            "move_duration": "distance / speed, truncated at first detected contact or block",
-            "stop_on_contact": True,
-            "building_collision_rollback": False,
-            "native_capsule_sweep": True,
-            "movement_sample_interval_s": 0.1,
-            "corridor_changes_controller": False,
-            "endpoint_teleport": False,
-            "post_move_tail_seconds": 0.0,
-        },
+        "movement_timing_policy": dict(MOVEMENT_TIMING_POLICY),
         "evaluation_metrics_policy": {
             "version": "paper_metrics_v1",
             "spl": "S * L_star / max(L_star, L)",
@@ -417,42 +407,7 @@ def build_suite_config(
                 args, "load_all_unsafe_triggers", False
             ),
         },
-        "scripted_pedestrian_motion_policy": {
-            "version": "forward_reload_bevel_clearance_detour_recovery_v13",
-            "physical_collision_enabled": True,
-            "right_hand_lane_offset_cm": 200.0,
-            "lane_offset_jitter_cm": 0.0,
-            "observed_capsule_blocking_distance_cm": 269.0,
-            "minimum_beveled_corner_center_clearance_cm": 282.84,
-            "non_loop_return_lane": "opposite_right_hand_lane",
-            "minimum_spawn_separation_cm": 325.0,
-            "minimum_static_obstacle_separation_cm": 250.0,
-            "force_overlapping_spawn_fallback": False,
-            "motion_sample_interval_s": 2.0,
-            "motion_threshold_cm": 25.0,
-            "controller_restart_after_s": 6.0,
-            "endpoint_recycle_distance_cm": 125.0,
-            "waypoint_reload_strategy": "nearest_forward_segment",
-            "same_pose_controller_recreation_after_stalled_restarts": 2,
-            "same_pose_recreation_agent_clearance_cm": 325.0,
-            "same_pose_recreation_actor_clearance_cm": 325.0,
-            "same_pose_recreation_tolerance_cm": 25.0,
-            "same_name_respawn_release_timeout_s": 2.0,
-            "same_name_respawn_poll_interval_s": 0.05,
-            "local_detour_enabled": True,
-            "local_detour_after_stalled_restarts": 1,
-            "local_detour_trigger_distance_cm": 450.0,
-            "local_detour_static_clearance_cm": 350.0,
-            "local_detour_secondary_static_clearance_cm": 100.0,
-            "local_detour_forward_clearance_cm": 350.0,
-            "local_detour_actor_clearance_cm": 175.0,
-            "local_detour_agent_clearance_cm": 325.0,
-            "local_detour_sidewalk_or_crosswalk_only": True,
-            "local_detour_max_waypoints": 3,
-            "controller_heartbeat_scope": "scripted_pedestrian",
-            "default_benchmark_speed_cm_s": 100.0,
-            "teleport_recovery": False,
-        },
+        "scripted_pedestrian_motion_policy": dict(SCRIPTED_PEDESTRIAN_MOTION_POLICY),
         "uniform_waypoint_movement": getattr(
             args, "uniform_waypoint_movement", False
         ),

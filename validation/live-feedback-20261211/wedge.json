@@ -1,0 +1,78 @@
+[
+  {
+    "case": "ten_blocked_moves_and_native_time",
+    "passed": true,
+    "trace": [
+      {
+        "attempt": 1,
+        "sim_time": 3.111143,
+        "recovery": null
+      },
+      {
+        "attempt": 2,
+        "sim_time": 4.363723,
+        "recovery": null
+      },
+      {
+        "attempt": 3,
+        "sim_time": 5.590178,
+        "recovery": null
+      },
+      {
+        "attempt": 4,
+        "sim_time": 6.845717,
+        "recovery": null
+      },
+      {
+        "attempt": 5,
+        "sim_time": 8.072287,
+        "recovery": null
+      },
+      {
+        "attempt": 6,
+        "sim_time": 9.323499,
+        "recovery": null
+      },
+      {
+        "attempt": 7,
+        "sim_time": 10.578051,
+        "recovery": null
+      },
+      {
+        "attempt": 8,
+        "sim_time": 11.801442,
+        "recovery": null
+      },
+      {
+        "attempt": 9,
+        "sim_time": 13.086156,
+        "recovery": null
+      },
+      {
+        "attempt": 10,
+        "sim_time": 17.400976,
+        "recovery": {
+          "step": 0,
+          "decision": 0,
+          "wedged_position_cm": {
+            "x": 21059.953,
+            "y": 19100.0
+          },
+          "restored_position_cm": {
+            "x": 20700.0,
+            "y": 19100.0
+          },
+          "restored_from_step": 0,
+          "restore_distance_cm": 359.95300000000134,
+          "blocked_moves": 10,
+          "blocked_sim_seconds": 12.515474000000001,
+          "recovery_penalty_s": 3,
+          "sim_time_start_seconds": 14.364641,
+          "sim_time_end_seconds": 17.400976,
+          "restored": true
+        }
+      }
+    ],
+    "recoveries": 1
+  }
+]

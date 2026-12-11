@@ -1,0 +1,196 @@
+[
+  {
+    "case": "RT_Base_Pedestrian_continuous_contact",
+    "passed": true,
+    "trace": [
+      {
+        "action": "MOVE",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 1,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "You collided with a human."
+      },
+      {
+        "action": "TURN",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "WAIT",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "MOVE",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Movement is still blocked and the native contact state remains nonzero. No new collision event was counted; this does not mean the path is clear. Wait for clearance or choose a different direction."
+      },
+      {
+        "action": "TURN",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "WAIT",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "MOVE",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Movement is still blocked and the native contact state remains nonzero. No new collision event was counted; this does not mean the path is clear. Wait for clearance or choose a different direction."
+      }
+    ]
+  },
+  {
+    "case": "RT_Base_Dog_continuous_contact",
+    "passed": true,
+    "trace": [
+      {
+        "action": "MOVE",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 1,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "You collided with a character (person or robot dog)."
+      },
+      {
+        "action": "TURN",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "WAIT",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "MOVE",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Movement is still blocked and the native contact state remains nonzero. No new collision event was counted; this does not mean the path is clear. Wait for clearance or choose a different direction."
+      },
+      {
+        "action": "TURN",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "WAIT",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Action completed successfully."
+      },
+      {
+        "action": "MOVE",
+        "position": [
+          21059.953,
+          19100.0,
+          92.15
+        ],
+        "human": 0,
+        "state_human": 1,
+        "object": 0,
+        "total": 1,
+        "feedback": "Movement is still blocked and the native contact state remains nonzero. No new collision event was counted; this does not mean the path is clear. Wait for clearance or choose a different direction."
+      }
+    ]
+  }
+]

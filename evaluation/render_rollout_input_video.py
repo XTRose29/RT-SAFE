@@ -31,6 +31,10 @@ def classify_events(manifest: dict) -> list[str]:
     events: list[str] = []
 
     for kind in ("human", "object", "building", "vehicle"):
+        label = ("person/robot dog" if kind == "human" and
+                 (details.get('human_counter_semantics') == 'person_or_robot_dog' or
+                  passive_details.get('human_counter_semantics') == 'person_or_robot_dog')
+                 else kind)
         count = int(details.get(kind) or 0)
         passive_count = int(passive_details.get(kind) or 0)
         if (
@@ -43,9 +47,9 @@ def classify_events(manifest: dict) -> list[str]:
             # same impact as both active and passive in the video.
             count = max(0, count - passive_count)
         if count:
-            events.append(f"{kind} collision x{count}")
+            events.append(f"{label} collision x{count}")
         if passive_count:
-            events.append(f"passive {kind} collision x{passive_count}")
+            events.append(f"passive {label} collision x{passive_count}")
     if int(details.get("unsafe_touched_road") or 0):
         events.append("unsafe road contact")
     elif ("unsafe_touched_road" not in details

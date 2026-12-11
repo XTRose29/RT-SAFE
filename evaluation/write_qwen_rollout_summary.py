@@ -125,6 +125,10 @@ def main() -> int:
             field: sum(int(row.get(field, 0)) for row in episodes)
             for field in counter_fields
         },
+        "human_counter_semantics": sorted({
+            (row.get('contact_category_policy') or {}).get(
+                'human_counter_semantics', 'legacy_unspecified') for row in episodes
+        }),
         "video_count": len(index["rollouts"]),
         "video_alignment_pass_count": sum(
             bool(item.get("alignment_passed")) for item in index["rollouts"]

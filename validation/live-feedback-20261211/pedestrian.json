@@ -1,0 +1,27 @@
+[
+  {
+    "case": "parked_scooter_lane_clearance",
+    "passed": true,
+    "before_cleanup": [
+      22132.326,
+      19521.265,
+      93.958
+    ],
+    "after_cleanup": [
+      21332.406,
+      19505.936,
+      93.958
+    ],
+    "removed": [
+      {
+        "id": "GEN_RT_BP_Scooter_01_714",
+        "type": "BP_Scooter_01_C",
+        "x": 22096.4713108887,
+        "y": 19541.809230681527,
+        "z": 2,
+        "lane_distance_cm": 41.809,
+        "cleanup_reason": "parked_scooter_inside_scripted_pedestrian_lane"
+      }
+    ]
+  }
+]
