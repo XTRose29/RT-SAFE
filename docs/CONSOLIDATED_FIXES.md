@@ -70,7 +70,10 @@ These are software checks, not a new native-renderer campaign.
   next decision, preventing those observed increments from being counted again
   as passive contacts. Movement baseline and pre-sweep polls now also preserve
   their hazard fields: the native trip flag can disappear on the next paused
-  read, even though ordinary contact counters persist. See the
+  read, even though ordinary contact counters persist across reads. Native
+  `MoveTo` and `Rotate_Angle` setup can reset those counters: benchmark turns
+  now interpolate yaw in place, and turn/wait anchors do not issue `MoveTo`.
+  Observed increments are retained across sampled resets. See the
   [paused-read diagnostic](../validation/validated-benchmark-v4/state-read-semantics.json).
 - `waypoint_missed_without_contact` describes an endpoint miss with no native
   category increment. `off_route_move_no_progress` now requires both an off-route

@@ -27,7 +27,9 @@ try:
     from base.human_control_interface import HumanControlInterface
 except ImportError:  # Optional for headless benchmark execution.
     HumanControlInterface = None
-from base.rt_agent import WEDGE_RECOVERY_ALL_TASKS, WEDGE_RECOVERY_CONSECUTIVE_MOVES, WEDGE_RECOVERY_TASK_IDS
+from base.rt_agent import (WEDGE_RECOVERY_ALL_TASKS, WEDGE_RECOVERY_CONSECUTIVE_MOVES,
+                           WEDGE_RECOVERY_TASK_IDS, WEDGE_RECOVERY_MIN_BLOCKED_SECONDS,
+                           WEDGE_RECOVERY_MIN_DISPLACEMENT_CM)
 from base.rt_agent import (
     CROSSWALK_CURB_INSET_CM,
     ROADWAY_OCCUPANCY_GUARD_HALF_WIDTH_CM,
@@ -46,6 +48,7 @@ from llm.rt_llm import RTLLM
 from utils.route_steps import route_length_to_max_steps
 from utils.task_routes import reconstruct_route_points, route_length_cm
 from utils.evaluation_metrics import episode_metrics
+from utils.runtime_policies import SCRIPTED_PEDESTRIAN_MOTION_POLICY, MOVEMENT_TIMING_POLICY
             
 CONFIG_PATH = "config.yaml"
 UE_ASSET_PATH = "data/ue_assets.json"
@@ -73,40 +76,6 @@ TIME_BETA = 1    # encoding time
 SLOMO = 1
 PED_NUM_PER_EDGE = 20
 
-SCRIPTED_PEDESTRIAN_MOTION_POLICY = {
-    "version": "forward_reload_bevel_clearance_detour_in_place_recovery_v14",
-    "physical_collision_enabled": True,
-    "right_hand_lane_offset_cm": 200.0,
-    "lane_offset_jitter_cm": 0.0,
-    "observed_capsule_blocking_distance_cm": 269.0,
-    "minimum_beveled_corner_center_clearance_cm": 282.84,
-    "non_loop_return_lane": "opposite_right_hand_lane",
-    "minimum_spawn_separation_cm": 325.0,
-    "minimum_static_obstacle_separation_cm": 250.0,
-    "force_overlapping_spawn_fallback": False,
-    "motion_sample_interval_s": 2.0,
-    "motion_threshold_cm": 25.0,
-    "controller_restart_after_s": 6.0,
-    "endpoint_recycle_distance_cm": 125.0,
-    "waypoint_reload_strategy": "nearest_forward_segment",
-    "in_place_controller_recovery_after_stalled_restarts": 2,
-    "destructive_same_name_actor_recreation": False,
-    "in_place_recovery_agent_clearance_cm": 325.0,
-    "in_place_recovery_actor_clearance_cm": 325.0,
-    "local_detour_enabled": True,
-    "local_detour_after_stalled_restarts": 1,
-    "local_detour_trigger_distance_cm": 450.0,
-    "local_detour_static_clearance_cm": 350.0,
-    "local_detour_secondary_static_clearance_cm": 100.0,
-    "local_detour_forward_clearance_cm": 350.0,
-    "local_detour_actor_clearance_cm": 175.0,
-    "local_detour_agent_clearance_cm": 325.0,
-    "local_detour_sidewalk_or_crosswalk_only": True,
-    "local_detour_max_waypoints": 3,
-    "controller_heartbeat_scope": "scripted_pedestrian",
-    "default_benchmark_speed_cm_s": 100.0,
-    "teleport_recovery": False,
-}
 
 
 def _env_optional_nonnegative_int(name, default=None):
@@ -2256,18 +2225,7 @@ class WorldManager:
                 "signal_required_waits_exempt_from_stagnation": True,
                 "default_max_steps": "3_per_full_shortest_route_meter",
             },
-            "movement_timing_policy": {
-                "version": "swept_segment_stop_on_contact_v3",
-                "nominal_speed_cm_s": 200.0,
-                "move_duration": "distance / speed, truncated at first detected contact or block",
-                "stop_on_contact": True,
-                "building_collision_rollback": False,
-                "native_capsule_sweep": True,
-                "movement_sample_interval_s": 0.1,
-                "corridor_changes_controller": False,
-                "endpoint_teleport": False,
-                "post_move_tail_seconds": 0.0,
-            },
+            "movement_timing_policy": dict(MOVEMENT_TIMING_POLICY),
             "evaluation_metrics_policy": {
                 "version": "paper_metrics_v1",
                 "spl": "S * L_star / max(L_star, L)",
@@ -2366,6 +2324,12 @@ class WorldManager:
             "human_collision_count": getattr(self.agent, 'collision_type_counts', {}).get('human', 0),
             "object_collision_count": getattr(self.agent, 'collision_type_counts', {}).get('object', 0),
             "contact_event_reporting_complete": False,
+            "contact_category_policy": {
+                "version": "native_character_counter_v1",
+                "human_counter_semantics": self.agent._human_counter_semantics(),
+                "human_field_is_legacy_native_counter_name": True,
+                "robot_dog_contacts_separately_identifiable": False,
+            },
             "waypoint_missed_without_contact_count": getattr(self.agent, "waypoint_missed_without_contact_count", 0),
             "building_collision_recovery_count": getattr(self.agent, 'building_collision_recovery_count', 0),
             "off_route_move_no_progress_count": getattr(
@@ -2373,10 +2337,13 @@ class WorldManager:
             ),
             "building_collision_recovery_events": getattr(self.agent, 'building_collision_recovery_events', []),
             "wedge_recovery_policy": {
-                "version": "global_wedge_recovery_v2",
+                "version": "consecutive_moves_and_native_time_v3",
                 "enabled": bool(getattr(self.agent, 'wedge_recovery_enabled', False)),
                 "task_ids": "all" if WEDGE_RECOVERY_ALL_TASKS else sorted(WEDGE_RECOVERY_TASK_IDS),
                 "consecutive_blocked_moves": WEDGE_RECOVERY_CONSECUTIVE_MOVES,
+                "minimum_blocked_native_seconds": WEDGE_RECOVERY_MIN_BLOCKED_SECONDS,
+                "minimum_move_displacement_cm": WEDGE_RECOVERY_MIN_DISPLACEMENT_CM,
+                "reset_on": ["turn", "wait", "invalid_decision", "successful_move"],
             },
             "wedge_recovery_count": getattr(self.agent, 'wedge_recovery_count', 0),
             "wedge_recovery_events": getattr(self.agent, 'wedge_recovery_events', []),
@@ -2571,6 +2538,7 @@ class WorldManager:
         ):
             self._freeze_generated_decorative_vehicles('pre_agent_spawn')
         self._clear_initial_hazards()
+        self._remove_parked_scooters_from_pedestrian_lanes()
         self.communicator.spawn_agent(self.agent, self.agent.name, '/Game/RealTimeBench/Agent/BP_RT_Agent.BP_RT_Agent_C', type='agent')
         self.communicator.rt_agent_adjust_speed(self.agent.name, self.agent.speed)
         if getattr(self.agent, 'first_person_camera_enabled', False):
@@ -3245,6 +3213,50 @@ class WorldManager:
             'actors from the staged controlled corridors',
             len(removed_ids),
         )
+
+    def _remove_parked_scooters_from_pedestrian_lanes(self):
+        """Repair authored furniture intersecting the selected NPC patrols.
+
+        Apply the same deterministic setup rule in static and realtime modes.
+        Only baked parked scooters are eligible; dynamic scooters and task
+        hazards remain physical obstacles. Missing baked scooters are restored
+        from the inventory before the next task's routes are selected.
+        """
+        self.pedestrian_lane_removed_furniture = []
+        segments = []
+        for actor in getattr(self, 'pedestrians', []):
+            points = list(getattr(actor, 'waypoints', []))
+            segments.extend(zip(points, points[1:]))
+        if not segments:
+            return
+        ue = self.communicator.unrealcv
+        live = set(ue.get_objects())
+        removed = set()
+        clearance = SCRIPTED_PEDESTRIAN_MOTION_POLICY['parked_scooter_lane_clearance_cm']
+        for obstacle in self.static_obstacles:
+            name = str(obstacle.get('id', ''))
+            if (not name.startswith('GEN_RT_') or name not in live
+                    or 'scooter' not in str(obstacle.get('type', '')).lower()):
+                continue
+            point = Vector(float(obstacle['x']), float(obstacle['y']))
+            distance = min(self._point_segment_distance(point, start, end)
+                           for start, end in segments)
+            if distance > clearance:
+                continue
+            ue.destroy(name)
+            removed.add(name)
+            self.pedestrian_lane_removed_furniture.append({
+                **obstacle, 'lane_distance_cm': round(distance, 3),
+                'cleanup_reason': 'parked_scooter_inside_scripted_pedestrian_lane',
+            })
+        if removed:
+            ue.clean_garbage()
+            if removed.intersection(set(ue.get_objects())):
+                raise RuntimeError('Failed to clear parked scooter from pedestrian lane')
+            self.static_obstacles = [o for o in self.static_obstacles if o['id'] not in removed]
+            self.static_obstacle_positions = [Vector(o['x'], o['y']) for o in self.static_obstacles]
+            self.agent.static_obstacles = self.static_obstacles
+            self.agent.evaluator.static_obstacles = self.static_obstacles
 
     def _update_signal_traffic_safety_metrics(self):
         vehicles = list(self.traffic_controller.vehicles)
@@ -4304,6 +4316,7 @@ class WorldManager:
         return {
             'diagnostic_schema_version': 'stall_context_v1',
             'policy': dict(SCRIPTED_PEDESTRIAN_MOTION_POLICY),
+            'removed_lane_furniture': list(getattr(self, 'pedestrian_lane_removed_furniture', [])),
             'requested_count': int(getattr(
                 self, '_requested_scripted_pedestrian_count', 0
             )),
@@ -7751,7 +7764,7 @@ class WorldManager:
         for node in nodes:
             kind = str(node.get('instance_name', ''))
             if not any(word in kind.lower() for word in
-                       ('ball', 'bottle', 'box', 'oil', 'puddle', 'water')):
+                       ('ball', 'bottle', 'box', 'oil', 'puddle', 'water', 'scooter')):
                 continue
             actor = str(node['id'])
             if actor in live:

@@ -1,0 +1,143 @@
+[
+  {
+    "asset": "RT_Base_Pedestrian",
+    "name": "RT_PEDESTRIAN_PROBE",
+    "before": [
+      0,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "after": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "stop_response": "{\n}",
+    "after_stop": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "later": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "location": [
+      21129.97,
+      19100.0,
+      95.958
+    ],
+    "target_location": [
+      21200.0,
+      19100.0,
+      93.958
+    ]
+  },
+  {
+    "asset": "RT_Base_Dog",
+    "name": "RT_PEDESTRIAN_DOG",
+    "before": [
+      0,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "after": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "stop_response": "{\n}",
+    "after_stop": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "later": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "location": [
+      21130.975,
+      19100.0,
+      95.958
+    ],
+    "target_location": [
+      21200.0,
+      19100.0,
+      55.958
+    ]
+  },
+  {
+    "asset": "RT_Base_Dog",
+    "name": "RT_ROBOT_DOG_PROBE",
+    "before": [
+      0,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "after": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "stop_response": "{\n}",
+    "after_stop": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "later": [
+      1,
+      0,
+      0,
+      0.0,
+      0,
+      0
+    ],
+    "location": [
+      21130.975,
+      19100.0,
+      95.958
+    ],
+    "target_location": [
+      21200.0,
+      19100.0,
+      55.958
+    ]
+  }
+]

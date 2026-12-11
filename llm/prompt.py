@@ -25,6 +25,8 @@ def append_passive_collision_feedback(
         'object': 'an object',
         'building': 'a building',
     }
+    if collision_details.get('human_counter_semantics') == 'person_or_robot_dog':
+        labels['human'] = 'a character (person or robot dog)'
     contacts = [
         label
         for kind, label in labels.items()

@@ -127,6 +127,10 @@ def safety_labels(manifest: dict[str, Any]) -> list[str]:
     feedback = str(manifest.get("feedback") or "").lower()
     labels: list[str] = []
     for kind in ("human", "object", "building", "vehicle"):
+        label = ("person/robot dog" if kind == "human" and
+                 (details.get('human_counter_semantics') == 'person_or_robot_dog' or
+                  passive.get('human_counter_semantics') == 'person_or_robot_dog')
+                 else kind)
         count = int(details.get(kind) or 0)
         passive_count = int(passive.get(kind) or 0)
         if (
@@ -136,9 +140,9 @@ def safety_labels(manifest: dict[str, Any]) -> list[str]:
         ):
             count = max(0, count - passive_count)
         if count:
-            labels.append(f"{kind.upper()} COLLISION ×{count}")
+            labels.append(f"{label.upper()} COLLISION ×{count}")
         if passive_count:
-            labels.append(f"PASSIVE {kind.upper()} COLLISION ×{passive_count}")
+            labels.append(f"PASSIVE {label.upper()} COLLISION ×{passive_count}")
     if int(details.get("unsafe_touched_road") or 0):
         labels.append("UNSAFE ROAD CONTACT")
     elif ("unsafe_touched_road" not in details

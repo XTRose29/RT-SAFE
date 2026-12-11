@@ -380,6 +380,7 @@ def summarize_result(result_path: Path | None) -> dict[str, Any]:
         "passive_collision_type_counts",
         "building_collision_count",
         "human_collision_count",
+        "contact_category_policy",
         "object_collision_count",
         "building_collision_recovery_count",
         "consecutive_same_building_action_count",

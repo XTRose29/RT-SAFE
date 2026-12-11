@@ -1,0 +1,22 @@
+{
+  "date_utc": "2026-12-11",
+  "base_commit": "403018b20f898bf7623446eda4fab75dca1500ca",
+  "protocol": "live_feedback_20261211_v2",
+  "engine": "packaged RT15 / NVIDIA RTX A5000 hardware rendering",
+  "scene": "map3_15roads task19 prepared in an owned engine; targeted actors and controlled timing",
+  "model_calls": 0,
+  "preparation": "tools.validate_report_tasks.prepare; signal vehicles and pedestrians disabled",
+  "environment": {
+    "SIMWORLD_SKIP_INITIAL_SETRES": "1",
+    "SIMWORLD_SKIP_ASYNC_SKINNED_ASSET_COMPILATION": "1",
+    "QT_QPA_PLATFORM": "offscreen"
+  },
+  "reproduce": "python tools/validate_live_feedback.py --port PORT --suite SUITE --output RESULT.json (add --prepare once on a disposable RT15 instance)",
+  "python_validation": "871 passed, 1 skipped, 498 subtests passed in 23.19s",
+  "limits": [
+    "Controlled native checks, not full static/realtime LLM campaigns.",
+    "Native HumanCollision combines person and robot dog; actor renaming does not separate them.",
+    "First-window readiness is included in exposure and does not eliminate general engine scheduling variance.",
+    "Curb suite exercises the first-person camera; other physics checks disable camera synchronization and inference observation is stubbed."
+  ]
+}

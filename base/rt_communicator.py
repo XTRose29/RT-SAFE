@@ -14,6 +14,7 @@ from base.rt_traffic_system import (
 class RTCommunicator(Communicator):
     def __init__(self, rt_unrealcv: RTUnrealCV):
         super().__init__(rt_unrealcv)
+        self.human_counter_includes_robot_dogs = False
 
     def set_pedestrians_waypoints(self, pedestrians):
         for pedestrian in pedestrians:
@@ -118,6 +119,9 @@ class RTCommunicator(Communicator):
         for pedestrian in pedestrians:
             if type == 0:
                 model_path = '/Game/RealTimeBench/Agent/RT_Base_Dog.RT_Base_Dog_C'
+                # Native HumanCollision counts this Character subclass too;
+                # neither actor renaming nor proximity can split its hits.
+                self.human_counter_includes_robot_dogs = True
             elif type == 1:
                 model_path = '/Game/RealTimeBench/Agent/RT_Base_Humanoid.RT_Base_Humanoid_C'
             elif type == 2:
@@ -152,6 +156,7 @@ class RTCommunicator(Communicator):
 
     def clear_agents(self):
         """Clear all agents in the environment."""
+        self.human_counter_includes_robot_dogs = False
         objects = [
             obj.decode('utf-8', errors='replace')
             if isinstance(obj, (bytes, bytearray, np.bytes_))
